@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { envelope } from './contract.js';
-import { allIncludes, evaluateTree, hasConfigError } from './downstream.js';
+import { allIncludes, evaluateTree, hasConfigError, PATH_SEP } from './downstream.js';
 import { type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
 import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
@@ -211,12 +211,21 @@ export interface MatrixCell { status: CellStatus; when?: When; blocking?: boolea
 export interface MatrixRow { name: string; stage: string; cells: Record<string, MatrixCell> }
 export interface Matrix { columns: MatrixColumn[]; rows: MatrixRow[] }
 
+/** Errors of the pipeline and of the child pipelines of its included trigger jobs, prefixed with the trigger job path. */
+function allErrors(r: PipelineResult, prefix = ''): string[] {
+  return [...r.errors.map((e) => prefix + e), ...r.jobs.flatMap((j) => {
+    if (!j.included || !j.downstream) return [];
+    const p = prefix + j.name + PATH_SEP;
+    return j.downstream.error !== undefined ? [p + j.downstream.error] : j.downstream.result ? allErrors(j.downstream.result, p) : [];
+  })];
+}
+
 function matrixBody(m: Matrix) {
   return {
     columns: m.columns.map((c) => ({
       id: c.id, scenario: c.scenario, created: c.result.created,
       ...(c.result.created ? {} : { notCreatedReason: c.result.notCreatedReason }),
-      errors: c.result.errors, warnings: c.result.warnings,
+      errors: allErrors(c.result), warnings: c.result.warnings,
     })),
     jobs: m.rows.map((r) => ({ name: r.name, stage: r.stage, cells: r.cells })),
   };
@@ -246,7 +255,7 @@ export function buildMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: Prese
     const cells: Record<string, MatrixCell> = {};
     for (const c of columns) {
       const j = c.result.jobs.find((x) => x.name === name);
-      cells[c.id] = !j ? { status: 'absent' }
+      cells[c.id] = !j ? { status: 'absent', reason: 'not in the configuration of this column' }
         : j.included ? { status: 'runs', when: j.when, blocking: j.blocking, reason: j.reason }
         : { status: 'excluded', when: j.when, reason: j.reason };
     }

@@ -1,0 +1,6 @@
+prepare:
+  script: [make prepare]
+
+publish:
+  needs: [prepare]
+  script: [make publish]
