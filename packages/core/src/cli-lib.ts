@@ -298,7 +298,12 @@ function renderMatrix(m: Matrix): string {
       return cell.status === 'absent' ? '–' : cell.status === 'runs' ? (CELL[cell.when!] ?? '?') + (cell.blocking ? '!' : '') : '·';
     })]);
   }
-  const why = m.columns.filter((c) => !ok(c)).map((c) => `✗ ${c.id}: ${c.result.notCreatedReason}`);
+  const why = [
+    ...m.columns.filter((c) => !ok(c)).map((c) => `✗ ${c.id}: ${c.result.notCreatedReason}`),
+    // Errors of created columns (child pipelines): the cells alone would not show why the exit code is 1.
+    ...m.columns.filter(ok).flatMap((c) => allErrors(c.result).map((e) => `✗ ${c.id}: ${e}`)),
+    ...[...new Set(m.columns.flatMap((c) => c.result.warnings))].map((w) => `! ${w}`),
+  ];
   const legend = '● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created';
   return [table(rows), '', ...(why.length ? [...why, ''] : []), legend].join('\n');
 }

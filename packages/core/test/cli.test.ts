@@ -213,3 +213,24 @@ describe('cliMain', () => {
     expect(cliMain(['x'], () => { throw new Error('boom'); })).toEqual({ code: 3, stream: 'stderr', text: 'internal error: boom' });
   });
 });
+
+describe('cli --matrix lists errors and warnings', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gce-mx-'));
+  const write = (name: string, body: string) => { const f = join(dir, name); writeFileSync(f, body); return f; };
+
+  it('config error of a child pipeline in a created column is shown', () => {
+    const child = write('child.yml', 'a: {script: [x], rules: [{when: never}]}\nb: {script: [x], needs: [a]}\n');
+    const main = write('parent.yml', 'workflow: {rules: [{when: always}]}\ntrig: {trigger: {include: child.yml}}\n');
+    const r = runCli([main, '--matrix', '--include', `local:child.yml=${child}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/^✗ push:main: trig › .*'b' job needs 'a' job/m);
+    expect(r.out).toMatch(/^✗ web: trig › /m);
+  });
+  it('each warning is shown once', () => {
+    const r = runCli([write('inc.yml', 'include: [{local: x.yml}]\njob: {script: [a]}\n'), '--matrix']);
+    const warnings = r.out.split('\n').filter((l) => l.startsWith('! '));
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(warnings.some((w) => w.includes('x.yml'))).toBe(true);
+    expect(new Set(warnings).size).toBe(warnings.length);
+  });
+});
