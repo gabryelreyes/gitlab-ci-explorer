@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toScenario, type UiScenario } from '../src/App';
+import { scenarioLabel, toScenario, type UiScenario } from '../src/App';
 import { uploadPath } from '../src/IncludesPanel';
 
 const ui: UiScenario = { kind: 'schedule', opts: { branch: 'main', defaultBranch: 'main', tag: 'v1.0.0' }, userVars: {}, changed: '', files: '' };
@@ -17,6 +17,14 @@ describe('toScenario', () => {
   it('preserves an explicit unprotected default branch', () => {
     expect(toScenario(ui).variables.CI_COMMIT_REF_PROTECTED).toBe('true');
     expect(toScenario({ ...ui, opts: { ...ui.opts, protected: false } }).variables.CI_COMMIT_REF_PROTECTED).toBe('false');
+  });
+  it('passes protected names and MR access', () => {
+    const sc = toScenario({ ...ui, kind: 'merge_request_event', opts: { ...ui.opts, mrProtectedAccess: true }, userVars: { T: 'x' }, protectedVars: ['T'] });
+    expect(sc.protectedVariables).toEqual(['T']);
+    expect(sc.mrProtectedAccess).toBe(true);
+  });
+  it('scenarioLabel hides protected values', () => {
+    expect(scenarioLabel({ ...ui, userVars: { T: 's3', U: 'v' }, protectedVars: ['T'] })).toBe('schedule main · T=[protected] · U=v');
   });
 });
 

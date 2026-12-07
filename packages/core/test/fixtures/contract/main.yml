@@ -1,0 +1,21 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - when: always
+
+stages: [build, test, deploy]
+
+compile:
+  stage: build
+  script: [make]
+
+verify:
+  stage: test
+  needs: [compile]
+  script: [make check]
+
+downstream:
+  stage: deploy
+  trigger:
+    include: child.yml

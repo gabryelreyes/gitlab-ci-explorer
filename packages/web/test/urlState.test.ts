@@ -14,6 +14,33 @@ describe('URL state', () => {
     expect(await decodeState(await encodeState(state))).toEqual(state);
   });
 
+  it('round-trips the GitLab server option', async () => {
+    const withServer = { ...state, ui: { ...state.ui, opts: { ...state.ui.opts, server: 'git.acme.test:8443' } } };
+    expect(await decodeState(await encodeState(withServer))).toEqual(withServer);
+  });
+
+  it('protected values are not in the link', async () => {
+    const s = { ...state, ui: { ...state.ui, userVars: { GP_TOKEN: 's3cr3t', RUN_HIL: 'true' }, protectedVars: ['GP_TOKEN'] }, uiB: { ...state.ui, userVars: { GP_TOKEN: 's3cr3t' }, protectedVars: ['GP_TOKEN'] } };
+    const enc = await encodeState(s);
+    const d = await decodeState(enc);
+    expect(d?.ui.userVars).toEqual({ GP_TOKEN: '[protected]', RUN_HIL: 'true' });
+    expect(d?.uiB?.userVars.GP_TOKEN).toBe('[protected]');
+    expect(d?.ui.protectedVars).toEqual(['GP_TOKEN']);
+    expect(JSON.stringify(d)).not.toContain('s3cr3t');
+  });
+
+  it('old links without protectedVars still decode', async () => {
+    const d = await decodeState(await encodeState(state));
+    expect(d).toEqual(state);
+    expect(d?.ui.protectedVars).toBeUndefined();
+  });
+
+  it('rejects malformed protectedVars and mrProtectedAccess', async () => {
+    const enc = (s: unknown) => encodeState(s as never);
+    expect(await decodeState(await enc({ ...state, ui: { ...state.ui, protectedVars: [1] } }))).toBeUndefined();
+    expect(await decodeState(await enc({ ...state, ui: { ...state.ui, opts: { mrProtectedAccess: 'yes' } } }))).toBeUndefined();
+  });
+
   it('produces URL-safe text', async () => {
     expect(await encodeState(state)).toMatch(/^[A-Za-z0-9_-]+$/);
   });

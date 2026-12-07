@@ -1,7 +1,7 @@
 import { yaml } from '@codemirror/lang-yaml';
 import CodeMirror from '@uiw/react-codemirror';
 import {
-  allIncludes, buildConfig, evaluateTree, extractGates, findJob, loadCiYaml, makeScenario,
+  allIncludes, buildConfig, evaluateTree, extractGates, findJob, loadCiYaml, makeScenario, REDACTED,
   type InputSpec, type NormalizedConfig, type PresetKind, type PresetOptions, type Scenario,
 } from '@gce/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -23,6 +23,8 @@ export interface UiScenario {
   files: string;
   /** Pipeline inputs (spec:inputs of the main file), raw text; empty = default. */
   inputs?: Record<string, string>;
+  /** Names of userVars that are protected variables (withheld on unprotected refs). */
+  protectedVars?: string[];
 }
 
 type Tab = 'stages' | 'graph' | 'matrix' | 'compare' | 'includes';
@@ -37,7 +39,7 @@ export function toScenario(u: UiScenario, kind = u.kind, opts: PresetOptions = u
   const inputs = Object.fromEntries(Object.entries(u.inputs ?? {}).filter(([, v]) => v !== ''));
   // The panel keeps a tag for the Tag preset; elsewhere it would turn schedule/web/api/… into tag pipelines.
   const o = kind === 'tag' ? opts : { ...opts, tag: undefined };
-  return { ...makeScenario(kind, o), userVariables: u.userVars, changedFiles: lines(u.changed), repoFiles: lines(u.files), inputs };
+  return { ...makeScenario(kind, o), userVariables: u.userVars, protectedVariables: u.protectedVars, changedFiles: lines(u.changed), repoFiles: lines(u.files), inputs };
 }
 
 export function scenarioLabel(u: UiScenario): string {
@@ -45,7 +47,7 @@ export function scenarioLabel(u: UiScenario): string {
   const base = u.kind === 'tag' ? `tag ${o.tag ?? ''}`
     : u.kind === 'merge_request_event' ? `MR ${o.mrSource ?? ''} → ${o.mrTarget ?? ''}`
       : `${u.kind} ${o.branch ?? ''}${o.openMr ? ' + open MR' : ''}`;
-  const vars = Object.entries(u.userVars).map(([k, v]) => `${k}=${v}`);
+  const vars = Object.entries(u.userVars).map(([k, v]) => `${k}=${u.protectedVars?.includes(k) ? REDACTED : v}`);
   return [base.trim(), ...vars].join(' · ');
 }
 

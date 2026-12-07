@@ -1,0 +1,3 @@
+publish:
+  needs: [missing]
+  script: [make publish]

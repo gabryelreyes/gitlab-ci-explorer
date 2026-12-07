@@ -1,0 +1,65 @@
+# Release: push a tag vX.Y.Z → GitHub release with gce-X.Y.Z.mjs and SHA256SUMS.
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '26'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - name: tag matches package version
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          P="$(node -p "require('./packages/core/package.json').version")"
+          if [ "$V" != "$P" ]; then
+            echo "tag $GITHUB_REF_NAME does not match packages/core version $P" >&2
+            exit 1
+          fi
+      - name: bundle
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          npm run bundle -w @gce/core
+          cp packages/core/dist/gce.mjs "gce-$V.mjs"
+          sha256sum "gce-$V.mjs" > SHA256SUMS
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - name: smoke test on Node 20
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          D="$(mktemp -d)"
+          cp "gce-$V.mjs" "$D/"
+          cd "$D"
+          node "gce-$V.mjs" --version
+          node "gce-$V.mjs" "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix
+          node "gce-$V.mjs" "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix --json > matrix.json
+          node -e 'JSON.parse(require("fs").readFileSync("matrix.json", "utf8"))'
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          awk -v h="## $V" '$0 == h {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "CHANGELOG.md has no section '## $V'" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "gce-$V.mjs" SHA256SUMS \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

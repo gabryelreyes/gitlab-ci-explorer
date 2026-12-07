@@ -1,0 +1,9 @@
+spec:
+  inputs:
+    stage:
+      default: test
+---
+lint-$[[ component.name ]]:
+  stage: $[[ inputs.stage ]]
+  script:
+    - echo "lint $[[ component.version ]] at $[[ component.sha ]]"

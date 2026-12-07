@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { PRESET_KINDS, type Gate, type InputSpec, type PresetKind, type Scenario } from '@gce/core';
 import type { UiScenario } from './App';
 
@@ -15,6 +16,23 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
     const next = { ...ui.userVars };
     if (value === undefined) delete next[name]; else next[name] = value;
     setUi({ ...ui, userVars: next });
+  };
+  const prot = ui.protectedVars ?? [];
+  const setProt = (name: string, on: boolean) => setUi({ ...ui, protectedVars: on ? [...prot.filter((n) => n !== name), name] : prot.filter((n) => n !== name) });
+  const [newName, setNewName] = useState('');
+  const [newValue, setNewValue] = useState('');
+  const [newProt, setNewProt] = useState(true);
+  const gateNames = new Set(gates.map((g) => g.name));
+  const extra = Object.keys(ui.userVars).filter((n) => !gateNames.has(n));
+  const addExtra = () => {
+    const name = newName.trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
+    setUi({ ...ui, userVars: { ...ui.userVars, [name]: newValue }, protectedVars: newProt ? [...prot.filter((n) => n !== name), name] : prot.filter((n) => n !== name) });
+    setNewName(''); setNewValue('');
+  };
+  const removeExtra = (name: string) => {
+    const { [name]: _gone, ...rest } = ui.userVars;
+    setUi({ ...ui, userVars: rest, protectedVars: prot.filter((n) => n !== name) });
   };
   const isMr = ui.kind === 'merge_request_event';
   const isTag = ui.kind === 'tag';
@@ -43,6 +61,7 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
           />
           {override !== undefined && <button className="chip clear" onClick={() => setVar(g.name, undefined)}>reset</button>}
         </div>
+        <label className="check"><input type="checkbox" checked={prot.includes(g.name)} onChange={(e) => setProt(g.name, e.target.checked)} /> protected</label>
         <div className="muted small">used by {g.usedBy.join(', ')}</div>
       </div>
     );
@@ -94,6 +113,7 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
           <label>Branch<input value={o.branch ?? ''} onChange={(e) => setOpt('branch', e.target.value)} /></label>
         )}
         <label>Default branch<input value={o.defaultBranch ?? ''} onChange={(e) => setOpt('defaultBranch', e.target.value)} /></label>
+        <label>GitLab server<input value={o.server ?? ''} placeholder="gitlab.example.com" onChange={(e) => setOpt('server', e.target.value || undefined)} /></label>
       </div>
       <div className="row">
         {ui.kind === 'push' && (
@@ -102,6 +122,9 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
         <label className="check"><input type="checkbox" checked={isProtected} onChange={(e) => setOpt('protected', e.target.checked === defaultProtected ? undefined : e.target.checked)} /> protected ref</label>
         {ui.kind === 'push' && (
           <label className="check"><input type="checkbox" checked={!!o.newBranch} onChange={(e) => setOpt('newBranch', e.target.checked)} /> new branch</label>
+        )}
+        {isMr && (
+          <label className="check"><input type="checkbox" checked={!!o.mrProtectedAccess} onChange={(e) => setOpt('mrProtectedAccess', e.target.checked || undefined)} /> MR pipelines may access protected variables</label>
         )}
       </div>
 
@@ -121,6 +144,22 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
           {predefined.map(gateRow)}
         </details>
       )}
+
+      <h3>Other variable <span className="muted small">(not used by any rule, e.g. only in script)</span></h3>
+      <div className="row">
+        <input placeholder="NAME" value={newName} onChange={(e) => setNewName(e.target.value)} />
+        <input placeholder="value" value={newValue} onChange={(e) => setNewValue(e.target.value)} />
+        <label className="check"><input type="checkbox" checked={newProt} onChange={(e) => setNewProt(e.target.checked)} /> protected</label>
+        <button className="chip" onClick={addExtra}>add</button>
+      </div>
+      {extra.map((n) => (
+        <div key={n} className="row">
+          <code>${n}</code>
+          <input value={ui.userVars[n]} onChange={(e) => setVar(n, e.target.value)} />
+          <label className="check"><input type="checkbox" checked={prot.includes(n)} onChange={(e) => setProt(n, e.target.checked)} /> protected</label>
+          <button className="chip clear" onClick={() => removeExtra(n)}>remove</button>
+        </div>
+      ))}
 
       <h3>changes: / exists:</h3>
       <label>Changed files <span className="muted small">(one per line; empty = assume changed)</span>

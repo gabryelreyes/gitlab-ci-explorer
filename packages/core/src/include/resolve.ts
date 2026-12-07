@@ -3,11 +3,14 @@
 // deep-merged in order, then the including file on top; nested includes are merged into their file first.
 import { evaluateRules, scopeOf } from '../evaluate/index.js';
 import type { IncludeRef, IncludeType, PathsClause, Rule, When } from '../model.js';
+import { passedUserVariables } from '../protected.js';
 import type { Scenario } from '../scenario/presets.js';
 import { deepMerge, isPlainObject } from '../util/merge.js';
 import { loadCiYaml, type LoadedYaml } from '../yaml/load.js';
 import { interpolateFile } from './interpolate.js';
 
+/** Stand-in for `$[[ component.sha ]]`: the real commit SHA needs GitLab access. */
+export const COMPONENT_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
 export const MAIN_FILE = '.gitlab-ci.yml';
 const MAX_INCLUDES = 150;
 const SUBKEYS = ['local', 'project', 'remote', 'template', 'artifact', 'component'] as const;
@@ -80,7 +83,7 @@ function parseIncludeRules(v: unknown, errors: string[]): Rule[] | undefined {
 export function resolveConfig(main: LoadedYaml, opts: ResolveOptions = {}): ResolvedYaml {
   const files = opts.files ?? {};
   const sc = opts.scenario;
-  const configVars = sc ? { ...sc.variables, ...sc.userVariables } : undefined;
+  const configVars = sc ? { ...sc.variables, ...passedUserVariables(sc) } : undefined;
   const errors = [...main.errors];
   const warnings = [...main.warnings];
   const includes: IncludeRef[] = [];
@@ -205,7 +208,7 @@ export function resolveConfig(main: LoadedYaml, opts: ResolveOptions = {}): Reso
         let component: Record<string, string> | undefined;
         if (type === 'component') {
           const [path, version] = ref.file.split('@') as [string, string];
-          component = { name: path.split('/').pop()!, version, reference: version };
+          component = { name: path.split('/').pop()!, version, reference: version, sha: COMPONENT_SHA };
         }
         const body = interp(doc, inputs, ref.file, component);
         const nested: Ctx =

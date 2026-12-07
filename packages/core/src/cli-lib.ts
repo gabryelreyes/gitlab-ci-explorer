@@ -2,14 +2,18 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
-import { allIncludes, evaluateTree } from './downstream.js';
-import { evaluatePipeline, type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
+import { envelope } from './contract.js';
+import { allIncludes, evaluateTree, hasConfigError, PATH_SEP } from './downstream.js';
+import { type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
 import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
-import type { NormalizedConfig } from './model.js';
+import type { NormalizedConfig, When } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
+import { passedUserVariables, redact } from './protected.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
+import { VERSION } from './version.js';
+import { expandString } from './vars/expand.js';
 
 const USAGE = `usage: gce <.gitlab-ci.yml> [options]
   -p, --preset <kind>     ${PRESET_KINDS.join('|')} (alias: mr)   [push]
@@ -19,26 +23,40 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
       --mr-source/--mr-target <branch>, --mr-labels a,b
       --open-mr           branch has an open MR (CI_OPEN_MERGE_REQUESTS)
       --protected / --new-branch
+      --mr-protected-access  MR pipelines may get protected variables (project setting)
   -s, --set KEY=VALUE     project/pipeline variable (repeatable)
+      --set-protected KEY=VALUE  protected variable: withheld on unprotected refs, value never printed
       --changed a,b       changed files for changes: (default: assume changed)
       --files a,b         repo files for exists: (default: assume exist)
       --override ID=bool  force a clause, e.g. unit-tests#2.changes=false
   -i, --input KEY=VALUE   pipeline input for spec:inputs (repeatable)
       --include-dir DIR   provide local include files (DIR = repository root)
+      --server FQDN       GitLab server for CI_SERVER_* variables (default gitlab.example.com)
       --include KEY=PATH  provide one include file, e.g. project:grp/tpl:ci.yml=./ci.yml
                           (KEY: local:<path>, project:<group/proj>:<file>, remote:<url>,
                            template:<name>, component:<address>, artifact:<job>:<path>)
       --trace             show rule traces
       --gates             list gate variables
       --matrix            jobs × presets overview
-      --json              machine-readable output`;
+      --json              machine-readable output (versioned, see JSON.md)
+      --version           print the version`;
 
 export interface CliResult { code: number; out: string }
+export interface CliOutput { code: number; stream: 'stdout' | 'stderr'; text: string }
+
+/** One CLI run as the process reports it: results (exit 0 and 1) on stdout, usage and file errors (exit 2) and internal
+ *  errors (exit 3, an exception inside the tool) on stderr. */
+export function cliMain(argv: string[], run: (argv: string[]) => CliResult = runCli): CliOutput {
+  let r: CliResult;
+  try { r = run(argv); } catch (e) { r = { code: 3, out: `internal error: ${e instanceof Error ? e.message : String(e)}` }; }
+  return { code: r.code, stream: r.code >= 2 ? 'stderr' : 'stdout', text: r.out };
+}
 
 const list = (s?: string) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
-const kv = (arr: string[] | undefined, what: string) => Object.fromEntries((arr ?? []).map((s) => {
+/** `secret`: the argument may hold a protected value and is not repeated in the error. */
+const kv = (arr: string[] | undefined, what: string, secret = false) => Object.fromEntries((arr ?? []).map((s) => {
   const i = s.indexOf('=');
-  if (i <= 0) throw new Error(`${what}: expected KEY=VALUE, got "${s}"`);
+  if (i <= 0) throw new Error(`${what}: expected KEY=VALUE${secret ? '' : `, got "${s}"`}`);
   return [s.slice(0, i), s.slice(i + 1)];
 }));
 
@@ -53,10 +71,12 @@ export function runCli(argv: string[]): CliResult {
         'default-branch': { type: 'string' }, 'mr-source': { type: 'string' }, 'mr-target': { type: 'string' },
         'mr-labels': { type: 'string' }, 'open-mr': { type: 'boolean' }, protected: { type: 'boolean' },
         'new-branch': { type: 'boolean' }, set: { type: 'string', short: 's', multiple: true },
+        'set-protected': { type: 'string', multiple: true }, 'mr-protected-access': { type: 'boolean' },
         changed: { type: 'string' }, files: { type: 'string' }, override: { type: 'string', multiple: true },
         input: { type: 'string', short: 'i', multiple: true }, 'include-dir': { type: 'string' }, include: { type: 'string', multiple: true },
+        server: { type: 'string' },
         trace: { type: 'boolean' }, gates: { type: 'boolean' }, matrix: { type: 'boolean' }, json: { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' },
       },
     });
   } catch (e) {
@@ -64,6 +84,7 @@ export function runCli(argv: string[]): CliResult {
   }
   const { values: o, positionals } = a;
   if (o.help) return { code: 0, out: USAGE };
+  if (o.version) return { code: 0, out: VERSION };
   if (positionals.length !== 1) return { code: 2, out: USAGE };
 
   let text: string;
@@ -73,21 +94,25 @@ export function runCli(argv: string[]): CliResult {
   if (!PRESET_KINDS.includes(kind)) return { code: 2, out: `unknown preset ${o.preset}\n${USAGE}` };
   const opts: PresetOptions = {
     branch: o.branch, tag: o.tag, defaultBranch: o['default-branch'], mrSource: o['mr-source'], mrTarget: o['mr-target'],
-    mrLabels: list(o['mr-labels']), openMr: o['open-mr'], protected: o.protected, newBranch: o['new-branch'],
+    mrLabels: list(o['mr-labels']), openMr: o['open-mr'], protected: o.protected, newBranch: o['new-branch'], server: o.server,
+    mrProtectedAccess: o['mr-protected-access'],
   };
   let scenario: Scenario;
   let files: Record<string, string> = {};
   try {
+    const secrets = kv(o['set-protected'], '--set-protected', true);
     scenario = {
       ...makeScenario(kind, opts),
-      userVariables: kv(o.set, '--set'),
+      userVariables: { ...kv(o.set, '--set'), ...secrets },
+      ...(Object.keys(secrets).length ? { protectedVariables: Object.keys(secrets) } : {}),
       changedFiles: list(o.changed),
       repoFiles: list(o.files),
       overrides: Object.fromEntries(Object.entries(kv(o.override, '--override')).map(([k, v]) => [k, v === 'true'])),
       inputs: kv(o.input, '--input'),
     };
     files = { ...(o['include-dir'] ? readIncludeDir(o['include-dir']) : {}) };
-    for (const [k, path] of Object.entries(kv(o.include, '--include'))) files[k] = readFileSync(path, 'utf8');
+    const vars = { ...scenario.variables, ...passedUserVariables(scenario) };
+    for (const [k, path] of Object.entries(kv(o.include, '--include'))) files[expandString(k, vars)] = readFileSync(path, 'utf8');
   } catch (e) {
     return { code: 2, out: (e as Error).message };
   }
@@ -95,11 +120,19 @@ export function runCli(argv: string[]): CliResult {
   const cfgFor = (sc: Scenario) => normalizeConfig(resolveConfig(loaded, { files, scenario: sc }));
   const cfg = cfgFor(scenario);
 
-  if (o.gates) return { code: 0, out: renderGates(cfg) };
-  if (o.matrix) return { code: 0, out: renderMatrix(cfgFor, opts, scenario) };
+  if (o.gates) return { code: 0, out: o.json ? JSON.stringify(envelope('gates', { gates: extractGates(cfg) }), null, 2) : renderGates(cfg) };
+  if (o.matrix) {
+    const m = buildMatrix(cfgFor, opts, scenario, files);
+    // Protected values never reach the output: text and JSON are rendered from the redacted model.
+    const shown = redact(m, scenario);
+    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(shown)), null, 2) : renderMatrix(shown) };
+  }
   const result = evaluateTree(cfg, scenario, { files });
-  if (o.json) return { code: 0, out: JSON.stringify({ scenario, result }, null, 2) };
-  return { code: 0, out: renderResult(result, scenario, !!o.trace) };
+  const code = hasConfigError(result) ? 1 : 0;
+  // Protected values never reach the output: text and JSON are rendered from the redacted model.
+  const shown = redact({ scenario, result }, scenario);
+  if (o.json) return { code, out: JSON.stringify(envelope('pipeline', shown), null, 2) };
+  return { code, out: renderResult(shown.result, shown.scenario, !!o.trace) };
 }
 
 // ---------------------------------------------------------------------------- rendering
@@ -146,7 +179,7 @@ function renderResult(r: PipelineResult, sc: Scenario, trace: boolean): string {
   if (unresolved.length) {
     out.push(`⚠ standalone mode: no GitLab access — ${unresolved.length} include(s) not resolved, results may miss jobs (provide them with --include-dir / --include)`);
   }
-  const reason = r.invalidConfig ? 'invalid configuration' : r.workflow.reason;
+  const reason = r.notCreatedReason ?? r.workflow.reason;
   out.push(`Pipeline: ${r.created ? 'CREATED' : 'NOT CREATED'} — ${reason}   [${sc.source} · ${ref}]`);
   if (r.workflow.name) out.push(`Name: ${r.workflow.name}`);
   if (trace && r.workflow.rules.length) out.push('workflow:', ...ruleLines(r.workflow.rules, '  '));
@@ -178,9 +211,10 @@ function jobTable(r: PipelineResult, indent: string): string[] {
     const head = `${indent}⤷ child pipeline of ${j.name}: `;
     if (d.error || !d.result) { out.push('', `${head}NOT CREATED — ${d.error}`); continue; }
     const c = d.result;
-    out.push('', `${head}${c.created ? 'CREATED' : 'NOT CREATED'} — ${c.invalidConfig ? 'invalid configuration' : c.workflow.reason}   [parent_pipeline]`);
+    out.push('', `${head}${c.created ? 'CREATED' : 'NOT CREATED'} — ${c.notCreatedReason ?? c.workflow.reason}   [parent_pipeline]`);
     out.push(...jobTable(c, `${indent}    `));
     for (const e of c.errors) out.push(`${indent}    ✗ ${e}`);
+    for (const w of c.warnings) out.push(`${indent}    ! ${w}`);
   }
   return out;
 }
@@ -196,7 +230,33 @@ function renderGates(cfg: NormalizedConfig): string {
 
 const CELL: Record<string, string> = { on_success: '●', manual: 'M', delayed: 'D', always: 'A', on_failure: 'F' };
 
-function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario): string {
+export interface MatrixColumn { id: string; scenario: Scenario; result: PipelineResult }
+export type CellStatus = 'runs' | 'excluded' | 'absent';
+export interface MatrixCell { status: CellStatus; when?: When; blocking?: boolean; reason?: string }
+export interface MatrixRow { name: string; stage: string; cells: Record<string, MatrixCell> }
+export interface Matrix { columns: MatrixColumn[]; rows: MatrixRow[] }
+
+/** Errors of the pipeline and of the child pipelines of its included trigger jobs, prefixed with the trigger job path. */
+function allErrors(r: PipelineResult, prefix = ''): string[] {
+  return [...r.errors.map((e) => prefix + e), ...r.jobs.flatMap((j) => {
+    if (!j.included || !j.downstream) return [];
+    const p = prefix + j.name + PATH_SEP;
+    return j.downstream.error !== undefined ? [p + j.downstream.error] : j.downstream.result ? allErrors(j.downstream.result, p) : [];
+  })];
+}
+
+function matrixBody(m: Matrix) {
+  return {
+    columns: m.columns.map((c) => ({
+      id: c.id, scenario: c.scenario, created: c.result.created,
+      ...(c.result.created ? {} : { notCreatedKind: c.result.notCreatedKind, notCreatedReason: c.result.notCreatedReason }),
+      configError: hasConfigError(c.result), errors: allErrors(c.result), warnings: c.result.warnings,
+    })),
+    jobs: m.rows.map((r) => ({ name: r.name, stage: r.stage, cells: r.cells })),
+  };
+}
+
+export function buildMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario, files: Record<string, string>): Matrix {
   const def = o.defaultBranch ?? 'main';
   const cols: [string, Scenario][] = [
     [`push:${def}`, makeScenario('push', { ...o, branch: def })],
@@ -207,24 +267,46 @@ function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptio
     ['schedule', makeScenario('schedule', { ...o, branch: def, tag: undefined })],
     ['web', makeScenario('web', { ...o, branch: def, tag: undefined })],
   ];
-  const results = cols.map(([, s]) => {
-    const sc = { ...s, userVariables: base.userVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
-    return evaluatePipeline(cfgFor(sc), sc);
+  const columns = cols.map(([id, s]) => {
+    const scenario = { ...s, userVariables: base.userVariables, protectedVariables: base.protectedVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
+    return { id, scenario, result: evaluateTree(cfgFor(scenario), scenario, { files }) };
   });
   const cfg = cfgFor(base);
-  const rows = [['JOB', ...cols.map(([n], i) => `${n}${results[i]!.created ? '' : '✗'}`)]];
   // Union: include:rules can add/remove jobs per column.
   const seen = new Map<string, JobResult>();
-  for (const r of results) for (const j of r.jobs) if (!seen.has(j.name)) seen.set(j.name, j);
-  const stages = [...new Set([...cfg.stages, ...results.flatMap((r) => r.stages)])];
-  for (const { name } of sortJobs([...seen.values()], stages)) {
-    rows.push([name, ...results.map((r) => {
-      const j = r.jobs.find((x) => x.name === name);
-      if (!j) return '–';
-      return j.included ? (CELL[j.when] ?? '?') + (j.blocking ? '!' : '') : '·';
+  for (const c of columns) for (const j of c.result.jobs) if (!seen.has(j.name)) seen.set(j.name, j);
+  const stages = [...new Set([...cfg.stages, ...columns.flatMap((c) => c.result.stages)])];
+  const rows = sortJobs([...seen.values()], stages).map(({ name, stage }) => {
+    const cells: Record<string, MatrixCell> = {};
+    for (const c of columns) {
+      const j = c.result.jobs.find((x) => x.name === name);
+      cells[c.id] = !j ? { status: 'absent', reason: 'not in the configuration of this column' }
+        : j.included ? { status: 'runs', when: j.when, blocking: j.blocking, reason: j.reason }
+        : { status: 'excluded', when: j.when, reason: j.reason };
+    }
+    return { name, stage, cells };
+  });
+  return { columns, rows };
+}
+
+function renderMatrix(m: Matrix): string {
+  const ok = (c: MatrixColumn) => c.result.created;
+  const rows = [['JOB', ...m.columns.map((c) => `${c.id}${ok(c) ? '' : '✗'}`)]];
+  for (const r of m.rows) {
+    rows.push([r.name, ...m.columns.map((c) => {
+      const cell = r.cells[c.id]!;
+      if (!ok(c)) return '✗';
+      return cell.status === 'absent' ? '–' : cell.status === 'runs' ? (CELL[cell.when!] ?? '?') + (cell.blocking ? '!' : '') : '·';
     })]);
   }
-  return `${table(rows)}\n\n● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created`;
+  const why = [
+    ...m.columns.filter((c) => !ok(c)).map((c) => `✗ ${c.id}: ${c.result.notCreatedReason}`),
+    // Errors of created columns (child pipelines): the cells alone would not show why the exit code is 1.
+    ...m.columns.filter(ok).flatMap((c) => allErrors(c.result).map((e) => `✗ ${c.id}: ${e}`)),
+    ...[...new Set(m.columns.flatMap((c) => c.result.warnings))].map((w) => `! ${w}`),
+  ];
+  const legend = '● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created';
+  return [table(rows), '', ...(why.length ? [...why, ''] : []), legend].join('\n');
 }
 
 /** Every .yml/.yaml under DIR as `local:<relative path>`. */

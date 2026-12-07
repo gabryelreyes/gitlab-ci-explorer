@@ -1,0 +1,68 @@
+# Look-alike of a style-guide pipeline: one pipeline per push (no duplicate while a merge request
+# is open), reusable rules, jobs switched by project variables. Test data only.
+stages: [check, build, test, deploy]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+.if_main: &if_main { if: '$CI_COMMIT_BRANCH == "main"' }
+.if_develop: &if_develop { if: '$CI_COMMIT_BRANCH == "develop"' }
+.if_tag: &if_tag { if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/' }
+
+.rules_always: &rules_always
+  - when: on_success
+.rules_branch: &rules_branch
+  - *if_main
+  - *if_develop
+.rules_release: &rules_release
+  - *if_tag
+
+lint:
+  stage: check
+  rules: *rules_always
+  script: [echo lint]
+
+marker_check:
+  stage: check
+  variables:
+    GP_ENABLE_MARKER_CHECK: "true"
+  rules:
+    - if: '$GP_ENABLE_MARKER_CHECK != "true"'
+      when: never
+    - when: on_success
+  script: [echo check]
+
+extra_check:
+  stage: check
+  rules:
+    - if: '$GP_ENABLE_EXTRA != "true"'
+      when: never
+    - when: on_success
+  script: [echo extra]
+
+build:
+  stage: build
+  rules: *rules_branch
+  script: [echo build]
+
+unit_tests:
+  stage: test
+  script: [echo test]
+
+release:
+  stage: deploy
+  rules: *rules_release
+  script: [echo release]
+
+release_notes:
+  stage: deploy
+  rules: *rules_always
+  needs:
+    - job: release
+      optional: true
+  script: [echo notes]

@@ -2,6 +2,7 @@
 import { evaluateExpression } from '../expr/index.js';
 import { parseSlashPattern, translateRegex } from '../expr/regex.js';
 import type { IncludeRef, Job, Need, NormalizedConfig, ParallelInfo, PathsClause, Policy, Rule, Trigger, VarDef, When } from '../model.js';
+import { jobUsesVariable, passedUserVariables, refDescription, withheldVariables } from '../protected.js';
 import type { Scenario } from '../scenario/presets.js';
 import { fnmatch } from '../util/fnmatch.js';
 import { expandString, rawVariables, resolveVariables, type VarLayer } from '../vars/expand.js';
@@ -84,8 +85,13 @@ export interface WorkflowResult {
   variables: Record<string, string>;
 }
 
+export type NotCreatedKind = 'workflow' | 'no-jobs' | 'error';
+
 export interface PipelineResult {
   created: boolean;
+  /** Why the pipeline is not created (set iff `created` is false): the workflow refused it, no job is left, or GitLab would reject the configuration. */
+  notCreatedKind?: NotCreatedKind;
+  notCreatedReason?: string;
   /** Config-level errors (YAML/lint) — the pipeline can't be created for any scenario. */
   invalidConfig: boolean;
   /** include: entries; unresolved ones are reported in standalone mode. */
@@ -234,8 +240,9 @@ const RULES_FAILURE = 'Pipeline will not run for the selected trigger. ' +
   'The rules configuration prevented any jobs from being added to the pipeline.';
 
 function evaluateJob(job: Job, sc: Scenario, wfVars: Record<string, string>, hasWorkflowRules: boolean): Draft {
+  const user = passedUserVariables(sc);
   const layers = (ruleVars?: Record<string, string>): VarLayer[] =>
-    [sc.variables, job.inheritedVariables, inheritFilter(wfVars, job.inheritVariables), job.variables, ruleVars, sc.userVariables];
+    [sc.variables, job.inheritedVariables, inheritFilter(wfVars, job.inheritVariables), job.variables, ruleVars, user];
   const scope = scopeOf(...layers());
   const draft: Draft = {
     name: job.name, stage: job.stage, line: job.line, included: false, when: job.when ?? 'on_success',
@@ -297,12 +304,17 @@ function evaluateJob(job: Job, sc: Scenario, wfVars: Record<string, string>, has
 
 // ---------------------------------------------------------------------------- pipeline
 
+export const UNPROVIDED_INCLUDES_WARNING = 'Errors may come from include files that were not provided; exit code not raised.';
+/** Include entries that were neither merged, skipped by include:rules, nor failed — standalone mode lacks their content. */
+export const hasUnprovidedIncludes = (includes: IncludeRef[]) => includes.some((i) => !i.resolved && !i.skipped && !i.error);
+
 export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineResult {
   const errors = [...cfg.errors];
   const warnings = [...cfg.warnings];
 
   // workflow
-  const wfLayers: VarLayer[] = [sc.variables, cfg.variables, sc.userVariables];
+  const user = passedUserVariables(sc);
+  const wfLayers: VarLayer[] = [sc.variables, cfg.variables, user];
   const workflow: WorkflowResult = { created: true, rules: [], reason: 'no workflow:rules', variables: {}, name: cfg.workflow.name };
   if (cfg.workflow.rules) {
     const { traces, matched } = evaluateRules(cfg.workflow.rules, 'workflow', scopeOf(...wfLayers), sc);
@@ -315,7 +327,7 @@ export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineR
   }
   if (workflow.name) {
     const wfVarDefs: Record<string, VarDef> = Object.fromEntries(Object.entries(workflow.variables).map(([k, v]) => [k, { value: v, expand: true }]));
-    workflow.name = expandString(workflow.name, resolveVariables(sc.variables, cfg.variables, wfVarDefs, sc.userVariables));
+    workflow.name = expandString(workflow.name, resolveVariables(sc.variables, cfg.variables, wfVarDefs, user));
   }
 
   const hasWorkflowRules = cfg.workflow.rules !== undefined;
@@ -342,19 +354,37 @@ export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineR
     return d;
   });
 
+  // Protected variables the pipeline does not get, and the included jobs that use them.
+  const withheld = withheldVariables(sc);
+  for (const name of withheld) warnings.push(`Protected variable ${name} is not passed: ${refDescription(sc)} is not protected.`);
+  cfg.jobs.forEach((j, i) => {
+    const d = jobs[i]!;
+    if (!d.included) return;
+    for (const name of withheld) {
+      if (jobUsesVariable(j.raw, d.trace.rules, name)) warnings.push(`${d.name}: uses protected variable ${name}, which is empty in this pipeline (found by text search).`);
+    }
+  });
+
   let created = workflow.created && errors.length === 0;
+  let notCreated: { kind: NotCreatedKind; reason: string } | undefined;
+  if (cfg.errors.length > 0) notCreated = { kind: 'error', reason: 'invalid configuration' };
+  else if (!workflow.created) notCreated = { kind: 'workflow', reason: workflow.reason };
+  else if (errors.length > 0) notCreated = { kind: 'error', reason: jobs.some((j) => j.missingNeeds?.length) ? 'needs error' : 'configuration error' };
   if (created) {
     const live = jobs.filter((j) => j.included);
     if (live.length === 0) {
       created = false;
       errors.push(RULES_FAILURE);
+      notCreated = { kind: 'no-jobs', reason: 'no jobs left (rules excluded all jobs)' };
     } else if (live.every((j) => j.stage === '.pre' || j.stage === '.post')) {
       created = false;
       errors.push(`${RULES_FAILURE} (only .pre/.post jobs left)`);
+      notCreated = { kind: 'no-jobs', reason: 'only .pre/.post jobs left' };
     }
   }
+  if (notCreated?.kind === 'error' && hasUnprovidedIncludes(cfg.includes)) warnings.push(UNPROVIDED_INCLUDES_WARNING);
   return {
-    created, invalidConfig: cfg.errors.length > 0, includes: cfg.includes,
+    created, notCreatedKind: notCreated?.kind, notCreatedReason: notCreated?.reason, invalidConfig: cfg.errors.length > 0, includes: cfg.includes,
     stages: cfg.stages, workflow, jobs, errors, warnings,
   };
 }

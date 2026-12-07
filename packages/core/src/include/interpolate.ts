@@ -215,6 +215,7 @@ export function interpolateFile(
   const errors: string[] = [];
   const inputs = validateInputs(header, given ?? {}, errors, warnings);
   if (errors.length) return { body, errors: [errors.slice(0, MAX_ERRORS).join(', ')], warnings };
+  if (ctx.component && /\$\[\[\s*component\.sha\b/.test(JSON.stringify(body))) warnings.push('`$[[ component.sha ]]` is unknown without GitLab access; a placeholder SHA is used');
   const out = walk(body, inputs, ctx, errors) as Record<string, unknown>;
   return { body: out, errors: errors.length ? [errors.slice(0, MAX_ERRORS).join(', ')] : [], warnings };
 }

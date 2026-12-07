@@ -1,8 +1,12 @@
 {
   "name": "@gce/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "GitLab CI parser and rules evaluator (browser + node)",
   "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -18,7 +22,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "gce": "tsx src/cli.ts"
+    "gce": "tsx src/cli.ts",
+    "bundle": "node scripts/bundle.mjs"
   },
   "dependencies": {
     "re2js": "^2.10.0",
@@ -26,6 +31,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "esbuild": "0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
