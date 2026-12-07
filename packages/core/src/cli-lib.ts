@@ -6,7 +6,7 @@ import { allIncludes, evaluateTree, hasConfigError } from './downstream.js';
 import { type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
 import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
-import type { NormalizedConfig } from './model.js';
+import type { NormalizedConfig, When } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
@@ -96,7 +96,7 @@ export function runCli(argv: string[]): CliResult {
   const cfg = cfgFor(scenario);
 
   if (o.gates) return { code: 0, out: renderGates(cfg) };
-  if (o.matrix) { const m = renderMatrix(cfgFor, opts, scenario, files); return { code: m.failed ? 1 : 0, out: m.out }; }
+  if (o.matrix) { const m = buildMatrix(cfgFor, opts, scenario, files); return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: renderMatrix(m) }; }
   const result = evaluateTree(cfg, scenario, { files });
   const code = hasConfigError(result) ? 1 : 0;
   if (o.json) return { code, out: JSON.stringify({ scenario, result }, null, 2) };
@@ -198,7 +198,13 @@ function renderGates(cfg: NormalizedConfig): string {
 
 const CELL: Record<string, string> = { on_success: '●', manual: 'M', delayed: 'D', always: 'A', on_failure: 'F' };
 
-function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario, files: Record<string, string>): { out: string; failed: boolean } {
+export interface MatrixColumn { id: string; scenario: Scenario; result: PipelineResult }
+export type CellStatus = 'runs' | 'excluded' | 'absent';
+export interface MatrixCell { status: CellStatus; when?: When; blocking?: boolean; reason?: string }
+export interface MatrixRow { name: string; stage: string; cells: Record<string, MatrixCell> }
+export interface Matrix { columns: MatrixColumn[]; rows: MatrixRow[] }
+
+export function buildMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario, files: Record<string, string>): Matrix {
   const def = o.defaultBranch ?? 'main';
   const cols: [string, Scenario][] = [
     [`push:${def}`, makeScenario('push', { ...o, branch: def })],
@@ -209,25 +215,41 @@ function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptio
     ['schedule', makeScenario('schedule', { ...o, branch: def, tag: undefined })],
     ['web', makeScenario('web', { ...o, branch: def, tag: undefined })],
   ];
-  const results = cols.map(([, s]) => {
-    const sc = { ...s, userVariables: base.userVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
-    return evaluateTree(cfgFor(sc), sc, { files });
+  const columns = cols.map(([id, s]) => {
+    const scenario = { ...s, userVariables: base.userVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
+    return { id, scenario, result: evaluateTree(cfgFor(scenario), scenario, { files }) };
   });
   const cfg = cfgFor(base);
-  const rows = [['JOB', ...cols.map(([n], i) => `${n}${results[i]!.created ? '' : '✗'}`)]];
   // Union: include:rules can add/remove jobs per column.
   const seen = new Map<string, JobResult>();
-  for (const r of results) for (const j of r.jobs) if (!seen.has(j.name)) seen.set(j.name, j);
-  const stages = [...new Set([...cfg.stages, ...results.flatMap((r) => r.stages)])];
-  for (const { name } of sortJobs([...seen.values()], stages)) {
-    rows.push([name, ...results.map((r) => {
-      const j = r.jobs.find((x) => x.name === name);
-      if (!j) return '–';
-      return j.included ? (CELL[j.when] ?? '?') + (j.blocking ? '!' : '') : '·';
+  for (const c of columns) for (const j of c.result.jobs) if (!seen.has(j.name)) seen.set(j.name, j);
+  const stages = [...new Set([...cfg.stages, ...columns.flatMap((c) => c.result.stages)])];
+  const rows = sortJobs([...seen.values()], stages).map(({ name, stage }) => {
+    const cells: Record<string, MatrixCell> = {};
+    for (const c of columns) {
+      const j = c.result.jobs.find((x) => x.name === name);
+      cells[c.id] = !j ? { status: 'absent' }
+        : j.included ? { status: 'runs', when: j.when, blocking: j.blocking, reason: j.reason }
+        : { status: 'excluded', when: j.when, reason: j.reason };
+    }
+    return { name, stage, cells };
+  });
+  return { columns, rows };
+}
+
+function renderMatrix(m: Matrix): string {
+  const ok = (c: MatrixColumn) => c.result.created;
+  const rows = [['JOB', ...m.columns.map((c) => `${c.id}${ok(c) ? '' : '✗'}`)]];
+  for (const r of m.rows) {
+    rows.push([r.name, ...m.columns.map((c) => {
+      const cell = r.cells[c.id]!;
+      if (!ok(c)) return '✗';
+      return cell.status === 'absent' ? '–' : cell.status === 'runs' ? (CELL[cell.when!] ?? '?') + (cell.blocking ? '!' : '') : '·';
     })]);
   }
-  const out = `${table(rows)}\n\n● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created`;
-  return { out, failed: results.some(hasConfigError) };
+  const why = m.columns.filter((c) => !ok(c)).map((c) => `✗ ${c.id}: ${c.result.notCreatedReason}`);
+  const legend = '● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created';
+  return [table(rows), '', ...(why.length ? [...why, ''] : []), legend].join('\n');
 }
 
 /** Every .yml/.yaml under DIR as `local:<relative path>`. */

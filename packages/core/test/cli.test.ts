@@ -3,7 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCli } from '../src/cli-lib.js';
+import { buildMatrix, runCli } from '../src/cli-lib.js';
+import { normalizeConfig } from '../src/normalize/index.js';
+import { loadCiYaml } from '../src/yaml/load.js';
+import { resolveConfig } from '../src/include/resolve.js';
+import { makeScenario, type PresetOptions, type Scenario } from '../src/scenario/presets.js';
 
 const fx = fileURLToPath(new URL('./fixtures/embedded.yml', import.meta.url));
 const cli = (...args: string[]) => runCli([fx, ...args]);
@@ -83,8 +87,8 @@ describe('cli --matrix regressions', () => {
     const f = write('union.yml', 'include:\n  - local: sched.yml\n    rules:\n      - if: $CI_PIPELINE_SOURCE == "schedule"\nalways: {script: x}\n');
     const r = runCli([f, '--matrix', '--include', `local:sched.yml=${inc}`]);
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^only-sched\s+–\s+–\s+–\s+–\s+●\s+–$/m);
-    expect(r.out).toMatch(/^always\s+●\s+●\s+·(\s+●){3}$/m);
+    expect(r.out).toMatch(/^only-sched\s+–\s+–\s+✗\s+–\s+●\s+–$/m);
+    expect(r.out).toMatch(/^always\s+●\s+●\s+✗(\s+●){3}$/m);
   });
 });
 });
@@ -147,5 +151,30 @@ describe('cli exit codes and not-created reason', () => {
     const inc = write('jobs.yml', 'a: {script: [x], rules: [{when: never}]}\nb: {script: [x], needs: [a]}\n');
     const main = write('withinc.yml', 'include: [{local: jobs.yml}]\n');
     expect(runCli([main, '--include', `local:jobs.yml=${inc}`]).code).toBe(1);
+  });
+});
+
+describe('cli --matrix honesty', () => {
+  const style = fileURLToPath(new URL('./fixtures/style/pipeline.yml', import.meta.url));
+  const lintRow = (out: string) => out.split('\n').find((l) => l.trim().startsWith('lint '))!.trim().split(/\s+/).slice(1);
+  it('matrix: cells of a not-created column show ✗', () => {
+    const out = runCli([style, '--matrix', '--open-mr']).out;
+    const header = out.split('\n')[0]!.trim().split(/\s+/).slice(1).map((h) => h.replace('✗', ''));
+    const cells = lintRow(out);
+    header.forEach((h, i) => {
+      if (h === 'mr' || h === 'tag') expect(cells[i]).not.toBe('✗');
+      else expect(cells[i]).toBe('✗');
+    });
+  });
+  it('matrix: one reason line per not-created column', () => {
+    expect(runCli([style, '--matrix', '--open-mr']).out).toContain('✗ push:main: workflow rule #1 → when: never');
+  });
+  it('buildMatrix keeps the evaluation of not-created columns', () => {
+    const o = { openMr: true } as PresetOptions;
+    const loaded = loadCiYaml(readFileSync(style, 'utf8'));
+    const cfgFor = (sc: Scenario) => normalizeConfig(resolveConfig(loaded, { files: {}, scenario: sc }));
+    const m = buildMatrix(cfgFor, o, makeScenario('push', o), {});
+    const lint = m.rows.find((r) => r.name === 'lint')!;
+    expect(lint.cells['push:main']!.status).toBe('runs');
   });
 });
