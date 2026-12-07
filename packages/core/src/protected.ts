@@ -6,6 +6,8 @@ import { isPlainObject } from './util/merge.js';
 
 export const REDACTED = '[protected]';
 
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** The pipeline gets protected variables. MR pipelines: project setting on and source and target branch protected. */
 export function isProtectedRef(sc: Scenario): boolean {
   const v = sc.variables;
@@ -35,7 +37,7 @@ export function refDescription(sc: Scenario): string {
 
 /** Textual search for `$NAME` / `${NAME}` in the job's scripts, variables and rules. */
 export function jobUsesVariable(raw: Record<string, unknown>, rules: RuleTrace[], name: string): boolean {
-  const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const n = escapeRegExp(name);
   const re = new RegExp(`\\$(?:${n}\\b|\\{${n}\\})`);
   const text = JSON.stringify([raw.script, raw.before_script, raw.after_script, raw.variables, rules.map((r) => r.text)]);
   return re.test(text);
@@ -46,13 +48,20 @@ const VARIABLE_MAPS = new Set(['userVariables', 'variables', 'yamlVariables']);
 const MIN_SEARCHED_LENGTH = 4;
 
 const protectedValues = (sc: Scenario): string[] =>
-  (sc.protectedVariables ?? []).map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
+  (sc.protectedVariables ?? []).map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v);
 
-const replaceAll = (s: string, values: string[]) => values.reduce((acc, v) => acc.split(v).join(REDACTED), s);
+/** Replaces every occurrence of the values in one pass (longest first), so a value inside REDACTED is never touched. */
+function replacer(values: string[]): (s: string) => string {
+  if (!values.length) return (s) => s;
+  const re = new RegExp([...values].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|'), 'g');
+  return (s) => s.replace(re, REDACTED);
+}
+
+const searched = (sc: Scenario) => protectedValues(sc).filter((v) => v.length >= MIN_SEARCHED_LENGTH);
 
 /** Every occurrence of a protected value (at least MIN_SEARCHED_LENGTH characters) in rendered text becomes REDACTED. */
 export function redactText(text: string, sc: Scenario): string {
-  return replaceAll(text, protectedValues(sc).filter((v) => v.length >= MIN_SEARCHED_LENGTH));
+  return replacer(searched(sc))(text);
 }
 
 /** Deep copy of `value` with the values of the scenario's protected variables replaced by REDACTED: by name in variable
@@ -61,7 +70,8 @@ export function redactText(text: string, sc: Scenario): string {
 export function redact<T>(value: T, sc: Scenario): T {
   const names = sc.protectedVariables ?? [];
   const values = protectedValues(sc);
-  const quoted = values.map((v) => JSON.stringify(v));
+  const inText = replacer(searched(sc));
+  const inExpanded = replacer([...values.map((v) => JSON.stringify(v)), ...searched(sc)]);
   const walk = (x: unknown, key?: string): unknown => {
     if (Array.isArray(x)) return x.map((e) => walk(e));
     if (isPlainObject(x)) {
@@ -71,7 +81,7 @@ export function redact<T>(value: T, sc: Scenario): T {
       return out;
     }
     if (typeof x !== 'string') return x;
-    return redactText(key === 'expanded' ? replaceAll(x, quoted) : x, sc);
+    return key === 'expanded' ? inExpanded(x) : inText(x);
   };
   return walk(value) as T;
 }

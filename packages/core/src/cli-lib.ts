@@ -44,9 +44,10 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
 export interface CliResult { code: number; out: string }
 
 const list = (s?: string) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
-const kv = (arr: string[] | undefined, what: string) => Object.fromEntries((arr ?? []).map((s) => {
+/** `secret`: the argument may hold a protected value and is not repeated in the error. */
+const kv = (arr: string[] | undefined, what: string, secret = false) => Object.fromEntries((arr ?? []).map((s) => {
   const i = s.indexOf('=');
-  if (i <= 0) throw new Error(`${what}: expected KEY=VALUE, got "${s}"`);
+  if (i <= 0) throw new Error(`${what}: expected KEY=VALUE${secret ? '' : `, got "${s}"`}`);
   return [s.slice(0, i), s.slice(i + 1)];
 }));
 
@@ -90,7 +91,7 @@ export function runCli(argv: string[]): CliResult {
   let scenario: Scenario;
   let files: Record<string, string> = {};
   try {
-    const secrets = kv(o['set-protected'], '--set-protected');
+    const secrets = kv(o['set-protected'], '--set-protected', true);
     scenario = {
       ...makeScenario(kind, opts),
       userVariables: { ...kv(o.set, '--set'), ...secrets },

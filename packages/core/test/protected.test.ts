@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, buildConfig, evaluateTree, jobUsesVariable, makeScenario, redact, REDACTED, withheldVariables,
+  analyze, buildConfig, evaluateTree, jobUsesVariable, makeScenario, redact, redactText, REDACTED, withheldVariables,
   type PipelineResult, type PresetOptions, type PresetKind, type Scenario,
 } from '../src/index.js';
 import { runCli } from '../src/cli-lib.js';
@@ -124,6 +124,13 @@ url_job:
     }
   });
 
+  it('usage error of --set-protected does not print the argument', () => {
+    const r = runCli([tempFile(WITH_DEPLOY), '--set-protected', 's3cr3t']);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain('--set-protected: expected KEY=VALUE');
+    expect(r.out).not.toContain('s3cr3t');
+  });
+
   it('values shorter than 4 characters are redacted by key only', () => {
     const file = tempFile('abc_job: {script: [echo abc]}\n');
     const json = JSON.parse(runCli([file, '--branch', 'main', '--set-protected', 'SHORT=abc', '--json']).out);
@@ -150,6 +157,9 @@ describe('protected helpers', () => {
     expect(r.jobs[0]!.yamlVariables.GP_TOKEN).toBe(REDACTED);
     expect(r.jobs[0]!.clause.expanded).toBe(`${REDACTED} == ${REDACTED}`);
     expect(sc.userVariables!.GP_TOKEN).toBe('s3cr3t');
+    const two: Scenario = { ...sc, userVariables: { A: 's3cr3t-long', B: 'tect' }, protectedVariables: ['A', 'B'] };
+    expect(redactText('a s3cr3t-long b tect c', two)).toBe(`a ${REDACTED} b ${REDACTED} c`);
+    expect(redact({ expanded: '"s3cr3t-long" == "tect"', x: 's3cr3t-long/tect' }, two)).toEqual({ expanded: `${REDACTED} == ${REDACTED}`, x: `${REDACTED}/${REDACTED}` });
     const short: Scenario = { ...sc, userVariables: { ...sc.userVariables, S: 'abc' }, protectedVariables: ['GP_TOKEN', 'S'] };
     expect(redact({ s3cr3t: 'x/s3cr3t/abc', variables: { S: 'abc' } }, short)).toEqual({ s3cr3t: `x/${REDACTED}/abc`, variables: { S: REDACTED } });
   });
