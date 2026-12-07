@@ -1,8 +1,8 @@
 # JSON output (`--json`)
 
-Machine-readable output of the CLI. Fields listed as **contract** below are stable: within `0.2.x` they are only added to, never renamed or removed. A breaking change bumps `schemaVersion` and the minor version. **Fields not listed here are informative and may change in any release** (for example `trace`, clause details, `includes`, `stages`, `workflow`, `invalidConfig`, `notCreatedKind` and the predefined variables in `scenario`).
+Machine-readable output of the CLI. Fields listed as **contract** below are stable: within `0.2.x` they are only added to, never renamed or removed. A breaking change bumps `schemaVersion` and the minor version. **Fields not listed here are informative and may change in any release** (for example `trace`, clause details, `includes`, `stages`, `workflow`, `invalidConfig` and the predefined variables in `scenario`).
 
-Errors and warnings are plain strings; their wording is informative. The exit code, `created` and `notCreatedReason` are the contract (exit codes: see the README).
+Errors, warnings and `notCreatedReason` are plain strings; their wording is informative. To classify a result use the exit code, `created`, `notCreatedKind` and, in the matrix, `configError` (exit codes: see the README; the JSON is written to stdout for exit `0` and `1`).
 
 ## Envelope (contract)
 
@@ -23,12 +23,11 @@ Fields besides the envelope: `scenario` (informative: the evaluated scenario, wi
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `created` | boolean | the pipeline is created |
-| `notCreatedReason` | string, only when `created` is `false` | why, e.g. `workflow rule #0 → when: never`, `no jobs left (rules excluded all jobs)`, `needs error` |
-| `errors` | string[] | configuration errors GitLab would refuse the pipeline for |
+| `notCreatedKind` | string, only when `created` is `false` | the cause: `"workflow"` (a `workflow:rules` entry refused it), `"no-jobs"` (no job is left) or `"error"` (GitLab would reject the configuration) |
+| `notCreatedReason` | string, only when `created` is `false` | why, in words (informative), e.g. `workflow rule #0 → when: never`, `no jobs left (rules excluded all jobs)`, `needs error`; classify with `notCreatedKind` |
+| `errors` | string[] | messages GitLab would give: configuration errors, and for a pipeline that is not created also the not-created message (e.g. `Pipeline filtered out by workflow rules.`); tell them apart with `notCreatedKind` |
 | `warnings` | string[] | non-fatal findings (unprovided includes, protected variables not passed, placeholder SHA, ...) |
 | `jobs` | object[] | one entry per job, see below (excluded jobs included) |
-
-`notCreatedKind` (informative) tells the cause: `"workflow"` (a `workflow:rules` entry refused it), `"no-jobs"` (no job is left) or `"error"` (GitLab would reject the configuration).
 
 Job (contract):
 
@@ -41,7 +40,7 @@ Job (contract):
 | `blocking` | boolean | a manual job that is not `allow_failure` (blocks the pipeline) |
 | `reason` | string | why the job is included or excluded |
 | `needs` | object[] \| absent | `needs:` of the job; each entry has `job` (string, contract) |
-| `downstream` | object \| absent | child pipeline of a `trigger:include` job; `downstream.result` (contract) has the same shape as `result`, and its jobs the same fields |
+| `downstream` | object \| absent | child pipeline of a `trigger:include` job; `downstream.result` (contract) has the same shape as `result`, and its jobs the same fields; `downstream.error` (string, contract) instead of `result` when the child pipeline cannot be evaluated (e.g. the maximum nesting depth is reached), which is a configuration error |
 
 ## `kind: "matrix"`
 
@@ -57,8 +56,10 @@ Column (contract):
 | `id` | string | column id |
 | `scenario` | object | the column's scenario (informative content) |
 | `created` | boolean | the pipeline of this column is created |
-| `notCreatedReason` | string, only when `created` is `false` | why |
-| `errors` | string[] | errors of the pipeline; errors of child pipelines are prefixed `<trigger job> › ` |
+| `notCreatedKind` | string, only when `created` is `false` | `"workflow"`, `"no-jobs"` or `"error"`, as for a pipeline |
+| `notCreatedReason` | string, only when `created` is `false` | why, in words (informative) |
+| `configError` | boolean | GitLab would refuse the configuration in this column (child pipelines included); any column with `true` makes the exit code `1` |
+| `errors` | string[] | messages of the pipeline as for a pipeline `errors`; errors of child pipelines are prefixed `<trigger job> › ` |
 | `warnings` | string[] | warnings of the pipeline |
 
 Matrix job (contract): `name` (string), `stage` (string), `cells` (object keyed by column id).
@@ -80,6 +81,6 @@ In a column whose pipeline is not created, the per-job evaluation is still given
 
 ## Protected variables and redaction
 
-Values of variables passed with `--set-protected` never appear in the output: a protected name is shown with `[protected]` as its value, and every protected value of 4 or more characters is replaced by `[protected]` inside any output string (derived values included). Values shorter than 4 characters are not hidden inside derived strings. Rules are evaluated with the real value.
+Values of variables passed with `--set-protected` never appear in the output: a protected name is shown with `[protected]` as its value, and every protected value of 4 or more characters is replaced by `[protected]` inside any output string (derived values included), except identifier fields where GitLab does not expand variables (`id`, `name` of jobs and matrix rows, `stage`, `stages`, `job`, `status`, `when`, `kind`, `notCreatedKind`, `ref`, object keys): a protected value `main` leaves the column id `push:main` intact. Values shorter than 4 characters are not hidden inside derived strings. Rules are evaluated with the real value.
 
 Values given with `--set` are printed as given. Pass placeholders for secrets, or use `--set-protected`.
