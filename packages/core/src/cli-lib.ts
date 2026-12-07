@@ -182,6 +182,7 @@ function jobTable(r: PipelineResult, indent: string): string[] {
     out.push('', `${head}${c.created ? 'CREATED' : 'NOT CREATED'} — ${c.notCreatedReason ?? c.workflow.reason}   [parent_pipeline]`);
     out.push(...jobTable(c, `${indent}    `));
     for (const e of c.errors) out.push(`${indent}    ✗ ${e}`);
+    for (const w of c.warnings) out.push(`${indent}    ! ${w}`);
   }
   return out;
 }

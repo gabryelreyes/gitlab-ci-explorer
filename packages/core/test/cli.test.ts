@@ -134,4 +134,18 @@ describe('cli exit codes and not-created reason', () => {
     const main = write('parent.yml', 'workflow: {rules: [{when: always}]}\ntrig: {trigger: {include: child.yml}}\n');
     expect(runCli([main, '--include', `local:child.yml=${child}`]).code).toBe(1);
   });
+  it('unprovided child include: exit 0 with warning', () => {
+    const main = write('parent2.yml', 'workflow: {rules: [{when: always}]}\ntrig: {trigger: {include: child.yml}}\n');
+    const r = runCli([main]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('Errors may come from include files that were not provided; exit code not raised.');
+  });
+  it('unprovided include holding all jobs: exit 0', () => {
+    expect(runCli([write('onlyinc.yml', 'include: [{local: jobs.yml}]\n')]).code).toBe(0);
+  });
+  it('provided include with a needs error: exit 1', () => {
+    const inc = write('jobs.yml', 'a: {script: [x], rules: [{when: never}]}\nb: {script: [x], needs: [a]}\n');
+    const main = write('withinc.yml', 'include: [{local: jobs.yml}]\n');
+    expect(runCli([main, '--include', `local:jobs.yml=${inc}`]).code).toBe(1);
+  });
 });

@@ -302,6 +302,10 @@ function evaluateJob(job: Job, sc: Scenario, wfVars: Record<string, string>, has
 
 // ---------------------------------------------------------------------------- pipeline
 
+export const UNPROVIDED_INCLUDES_WARNING = 'Errors may come from include files that were not provided; exit code not raised.';
+/** Include entries that were neither merged, skipped by include:rules, nor failed — standalone mode lacks their content. */
+export const hasUnprovidedIncludes = (includes: IncludeRef[]) => includes.some((i) => !i.resolved && !i.skipped && !i.error);
+
 export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineResult {
   const errors = [...cfg.errors];
   const warnings = [...cfg.warnings];
@@ -364,6 +368,7 @@ export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineR
       notCreated = { kind: 'no-jobs', reason: 'only .pre/.post jobs left' };
     }
   }
+  if (notCreated?.kind === 'error' && hasUnprovidedIncludes(cfg.includes)) warnings.push(UNPROVIDED_INCLUDES_WARNING);
   return {
     created, notCreatedKind: notCreated?.kind, notCreatedReason: notCreated?.reason, invalidConfig: cfg.errors.length > 0, includes: cfg.includes,
     stages: cfg.stages, workflow, jobs, errors, warnings,
