@@ -9,7 +9,7 @@ import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
 import type { NormalizedConfig, When } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
-import { passedUserVariables, redact } from './protected.js';
+import { passedUserVariables, redact, redactText } from './protected.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
 import { VERSION } from './version.js';
@@ -114,14 +114,14 @@ export function runCli(argv: string[]): CliResult {
   if (o.matrix) {
     const m = buildMatrix(cfgFor, opts, scenario, files);
     const shown = redact(m, scenario);
-    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(shown)), null, 2) : renderMatrix(shown) };
+    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(shown)), null, 2) : redactText(renderMatrix(shown), scenario) };
   }
   const result = evaluateTree(cfg, scenario, { files });
   const code = hasConfigError(result) ? 1 : 0;
   // Protected values never reach the output.
   const shown = redact({ scenario, result }, scenario);
   if (o.json) return { code, out: JSON.stringify(envelope('pipeline', shown), null, 2) };
-  return { code, out: renderResult(shown.result, shown.scenario, !!o.trace) };
+  return { code, out: redactText(renderResult(shown.result, shown.scenario, !!o.trace), scenario) };
 }
 
 // ---------------------------------------------------------------------------- rendering

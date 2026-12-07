@@ -42,11 +42,26 @@ export function jobUsesVariable(raw: Record<string, unknown>, rules: RuleTrace[]
 }
 
 const VARIABLE_MAPS = new Set(['userVariables', 'variables', 'yamlVariables']);
+/** Shorter protected values are redacted by key only (replacing e.g. "true" everywhere would mangle the output). */
+const MIN_SEARCHED_LENGTH = 4;
 
-/** Deep copy of `value` with the values of the scenario's protected variables replaced by REDACTED. */
+const protectedValues = (sc: Scenario): string[] =>
+  (sc.protectedVariables ?? []).map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v).sort((a, b) => b.length - a.length);
+
+const replaceAll = (s: string, values: string[]) => values.reduce((acc, v) => acc.split(v).join(REDACTED), s);
+
+/** Every occurrence of a protected value (at least MIN_SEARCHED_LENGTH characters) in rendered text becomes REDACTED. */
+export function redactText(text: string, sc: Scenario): string {
+  return replaceAll(text, protectedValues(sc).filter((v) => v.length >= MIN_SEARCHED_LENGTH));
+}
+
+/** Deep copy of `value` with the values of the scenario's protected variables replaced by REDACTED: by name in variable
+ *  maps, quoted in `expanded` expressions, and inside every string (values of at least MIN_SEARCHED_LENGTH characters;
+ *  keys are kept). */
 export function redact<T>(value: T, sc: Scenario): T {
   const names = sc.protectedVariables ?? [];
-  const quoted = names.map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v).map((v) => JSON.stringify(v));
+  const values = protectedValues(sc);
+  const quoted = values.map((v) => JSON.stringify(v));
   const walk = (x: unknown, key?: string): unknown => {
     if (Array.isArray(x)) return x.map((e) => walk(e));
     if (isPlainObject(x)) {
@@ -55,8 +70,8 @@ export function redact<T>(value: T, sc: Scenario): T {
       if (key !== undefined && VARIABLE_MAPS.has(key)) for (const n of names) if (n in out) out[n] = REDACTED;
       return out;
     }
-    if (key === 'expanded' && typeof x === 'string') return quoted.reduce((s, q) => s.split(q).join(REDACTED), x);
-    return x;
+    if (typeof x !== 'string') return x;
+    return redactText(key === 'expanded' ? replaceAll(x, quoted) : x, sc);
   };
   return walk(value) as T;
 }

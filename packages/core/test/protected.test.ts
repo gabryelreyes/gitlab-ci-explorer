@@ -103,6 +103,33 @@ describe('protected variables', () => {
       expect(r.out, extra.join(' ')).toContain(REDACTED);
     }
   });
+
+  it('values derived from a protected value are not printed either', () => {
+    const file = tempFile(`workflow:
+  name: run $GP_TOKEN
+  rules:
+    - if: $CI_COMMIT_BRANCH
+url_job:
+  variables: {URL: "https://x/$GP_TOKEN"}
+  script: [echo url]
+`);
+    const base = [file, '--branch', 'main', '--set-protected', 'GP_TOKEN=s3cr3t'];
+    const trace = runCli([...base, '--trace']).out;
+    expect(trace).toContain(`Name: run ${REDACTED}`);
+    const json = JSON.parse(runCli([...base, '--json']).out);
+    expect(json.result.workflow.name).toBe(`run ${REDACTED}`);
+    expect(json.result.jobs[0].variables.URL).toBe(`https://x/${REDACTED}`);
+    for (const extra of [['--trace'], ['--json'], ['--matrix'], ['--matrix', '--json']]) {
+      expect(runCli([...base, ...extra]).out, extra.join(' ')).not.toContain('s3cr3t');
+    }
+  });
+
+  it('values shorter than 4 characters are redacted by key only', () => {
+    const file = tempFile('abc_job: {script: [echo abc]}\n');
+    const json = JSON.parse(runCli([file, '--branch', 'main', '--set-protected', 'SHORT=abc', '--json']).out);
+    expect(json.scenario.userVariables.SHORT).toBe(REDACTED);
+    expect(json.result.jobs[0].name).toBe('abc_job');
+  });
 });
 
 describe('protected helpers', () => {
@@ -123,5 +150,7 @@ describe('protected helpers', () => {
     expect(r.jobs[0]!.yamlVariables.GP_TOKEN).toBe(REDACTED);
     expect(r.jobs[0]!.clause.expanded).toBe(`${REDACTED} == ${REDACTED}`);
     expect(sc.userVariables!.GP_TOKEN).toBe('s3cr3t');
+    const short: Scenario = { ...sc, userVariables: { ...sc.userVariables, S: 'abc' }, protectedVariables: ['GP_TOKEN', 'S'] };
+    expect(redact({ s3cr3t: 'x/s3cr3t/abc', variables: { S: 'abc' } }, short)).toEqual({ s3cr3t: `x/${REDACTED}/abc`, variables: { S: REDACTED } });
   });
 });

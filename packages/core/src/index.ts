@@ -28,4 +28,4 @@ export { diffPipelines, type JobDiff, type JobField, type JobState, type Pipelin
 export { resolveConfig, MAIN_FILE, type ResolveOptions, type ResolvedYaml } from './include/resolve.js';
 export { validateInputs, interpolateFile, type InputSpec } from './include/interpolate.js';
 export { evaluateTree, hasConfigError, childScenario, flattenJobs, findJob, allIncludes, PATH_SEP, type FlatJob, type TreeOptions } from './downstream.js';
-export { isProtectedRef, jobUsesVariable, passedUserVariables, redact, REDACTED, withheldVariables } from './protected.js';
+export { isProtectedRef, jobUsesVariable, passedUserVariables, redact, redactText, REDACTED, withheldVariables } from './protected.js';
