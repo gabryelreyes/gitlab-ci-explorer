@@ -1,5 +1,6 @@
 # CI + GitHub Pages.
 #   check:  typecheck · unit tests · self-check (the explorer evaluates .gitlab-ci.yml)
+#   bundle-node20: single-file CLI runs on Node 20
 #   build:  static web bundle → Pages artifact
 #   deploy: GitHub Pages (default branch only)
 # One-time setup: Settings → Pages → Source: "GitHub Actions".
@@ -35,10 +36,34 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+      - run: npm run bundle -w @gce/core
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gce-bundle
+          path: packages/core/dist/gce.mjs
+          if-no-files-found: error
       - name: self-check
         run: |
           npm run -s gce -w @gce/core -- "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix
           npm run -s gce -w @gce/core -- "$GITHUB_WORKSPACE/.gitlab-ci.yml" --preset mr
+
+  bundle-node20:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v6
+        with:
+          name: gce-bundle
+          path: ${{ runner.temp }}/bundle
+      - name: smoke test on Node 20
+        working-directory: ${{ runner.temp }}/bundle
+        run: |
+          node gce.mjs --version
+          node gce.mjs "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix
 
   build:
     runs-on: ubuntu-latest
