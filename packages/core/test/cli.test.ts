@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,4 +87,51 @@ describe('cli --matrix regressions', () => {
     expect(r.out).toMatch(/^always\s+●\s+●\s+·(\s+●){3}$/m);
   });
 });
+});
+
+describe('cli exit codes and not-created reason', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gce-exit-'));
+  const write = (name: string, body: string) => { const f = join(dir, name); writeFileSync(f, body); return f; };
+  const style = fileURLToPath(new URL('./fixtures/style/pipeline.yml', import.meta.url));
+  const needsErr = write('needs.yml', readFileSync(style, 'utf8') +
+    '\nannounce:\n  stage: deploy\n  rules: *rules_always\n  needs: [release]\n  script: [x]\n');
+
+  it('exit 0 when the workflow refuses the pipeline', () => {
+    const r = runCli([style, '--branch', 'feature/x', '--open-mr']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('NOT CREATED');
+  });
+  it('exit 1 and reason on a needs error', () => {
+    const r = runCli([needsErr, '--preset', 'tag', '--tag', 'foo']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('NOT CREATED — needs error');
+  });
+  it('exit 1 on invalid YAML', () => {
+    expect(runCli([write('bad.yml', 'a: [\n')]).code).toBe(1);
+  });
+  it('exit 2 on a missing file and an unknown option', () => {
+    expect(runCli([join(dir, 'nope.yml')]).code).toBe(2);
+    expect(runCli([style, '--bogus']).code).toBe(2);
+  });
+  it('exit 0 with a missing include, warning kept', () => {
+    const r = runCli([write('inc.yml', 'include: [{local: x.yml}]\njob: {script: [a]}\n')]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('not provided');
+  });
+  it('matrix: exit 0 when a column has no jobs', () => {
+    const f = write('nojobs.yml', 'workflow: {rules: [{if: $CI_COMMIT_BRANCH}, {if: $CI_COMMIT_TAG}]}\nb: {script: [x], rules: [{if: $CI_COMMIT_BRANCH == "main"}]}\n');
+    expect(runCli([f, '--matrix']).code).toBe(0);
+  });
+  it('matrix: exit 1 when any column has a needs error', () => {
+    expect(runCli([needsErr, '--matrix']).code).toBe(1);
+  });
+  it('exit 0 when the workflow refuses and a needs error is listed', () => {
+    const r = runCli([needsErr, '--preset', 'schedule', '--branch', 'develop', '--open-mr']);
+    expect(r.code).toBe(0);
+  });
+  it('exit 1 on an error inside a child pipeline', () => {
+    const child = write('child.yml', 'a: {script: [x], rules: [{when: never}]}\nb: {script: [x], needs: [a]}\n');
+    const main = write('parent.yml', 'workflow: {rules: [{when: always}]}\ntrig: {trigger: {include: child.yml}}\n');
+    expect(runCli([main, '--include', `local:child.yml=${child}`]).code).toBe(1);
+  });
 });

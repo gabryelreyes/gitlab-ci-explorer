@@ -2,8 +2,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
-import { allIncludes, evaluateTree } from './downstream.js';
-import { evaluatePipeline, type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
+import { allIncludes, evaluateTree, hasConfigError } from './downstream.js';
+import { type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
 import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
 import type { NormalizedConfig } from './model.js';
@@ -96,10 +96,11 @@ export function runCli(argv: string[]): CliResult {
   const cfg = cfgFor(scenario);
 
   if (o.gates) return { code: 0, out: renderGates(cfg) };
-  if (o.matrix) return { code: 0, out: renderMatrix(cfgFor, opts, scenario) };
+  if (o.matrix) { const m = renderMatrix(cfgFor, opts, scenario, files); return { code: m.failed ? 1 : 0, out: m.out }; }
   const result = evaluateTree(cfg, scenario, { files });
-  if (o.json) return { code: 0, out: JSON.stringify({ scenario, result }, null, 2) };
-  return { code: 0, out: renderResult(result, scenario, !!o.trace) };
+  const code = hasConfigError(result) ? 1 : 0;
+  if (o.json) return { code, out: JSON.stringify({ scenario, result }, null, 2) };
+  return { code, out: renderResult(result, scenario, !!o.trace) };
 }
 
 // ---------------------------------------------------------------------------- rendering
@@ -146,7 +147,7 @@ function renderResult(r: PipelineResult, sc: Scenario, trace: boolean): string {
   if (unresolved.length) {
     out.push(`⚠ standalone mode: no GitLab access — ${unresolved.length} include(s) not resolved, results may miss jobs (provide them with --include-dir / --include)`);
   }
-  const reason = r.invalidConfig ? 'invalid configuration' : r.workflow.reason;
+  const reason = r.notCreatedReason ?? r.workflow.reason;
   out.push(`Pipeline: ${r.created ? 'CREATED' : 'NOT CREATED'} — ${reason}   [${sc.source} · ${ref}]`);
   if (r.workflow.name) out.push(`Name: ${r.workflow.name}`);
   if (trace && r.workflow.rules.length) out.push('workflow:', ...ruleLines(r.workflow.rules, '  '));
@@ -178,7 +179,7 @@ function jobTable(r: PipelineResult, indent: string): string[] {
     const head = `${indent}⤷ child pipeline of ${j.name}: `;
     if (d.error || !d.result) { out.push('', `${head}NOT CREATED — ${d.error}`); continue; }
     const c = d.result;
-    out.push('', `${head}${c.created ? 'CREATED' : 'NOT CREATED'} — ${c.invalidConfig ? 'invalid configuration' : c.workflow.reason}   [parent_pipeline]`);
+    out.push('', `${head}${c.created ? 'CREATED' : 'NOT CREATED'} — ${c.notCreatedReason ?? c.workflow.reason}   [parent_pipeline]`);
     out.push(...jobTable(c, `${indent}    `));
     for (const e of c.errors) out.push(`${indent}    ✗ ${e}`);
   }
@@ -196,7 +197,7 @@ function renderGates(cfg: NormalizedConfig): string {
 
 const CELL: Record<string, string> = { on_success: '●', manual: 'M', delayed: 'D', always: 'A', on_failure: 'F' };
 
-function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario): string {
+function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario, files: Record<string, string>): { out: string; failed: boolean } {
   const def = o.defaultBranch ?? 'main';
   const cols: [string, Scenario][] = [
     [`push:${def}`, makeScenario('push', { ...o, branch: def })],
@@ -209,7 +210,7 @@ function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptio
   ];
   const results = cols.map(([, s]) => {
     const sc = { ...s, userVariables: base.userVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
-    return evaluatePipeline(cfgFor(sc), sc);
+    return evaluateTree(cfgFor(sc), sc, { files });
   });
   const cfg = cfgFor(base);
   const rows = [['JOB', ...cols.map(([n], i) => `${n}${results[i]!.created ? '' : '✗'}`)]];
@@ -224,7 +225,8 @@ function renderMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptio
       return j.included ? (CELL[j.when] ?? '?') + (j.blocking ? '!' : '') : '·';
     })]);
   }
-  return `${table(rows)}\n\n● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created`;
+  const out = `${table(rows)}\n\n● on_success  M manual (M! blocking)  D delayed  A always  F on_failure  · excluded  – not in config  ✗ pipeline not created`;
+  return { out, failed: results.some(hasConfigError) };
 }
 
 /** Every .yml/.yaml under DIR as `local:<relative path>`. */

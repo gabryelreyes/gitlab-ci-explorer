@@ -59,6 +59,11 @@ export function evaluateTree(cfg: NormalizedConfig, sc: Scenario, opts: TreeOpti
   return r;
 }
 
+/** GitLab would refuse the configuration: this pipeline or any child pipeline of an included trigger job has an error. */
+export function hasConfigError(r: PipelineResult): boolean {
+  return r.notCreatedKind === 'error' || r.jobs.some((j) => j.included && j.downstream && (j.downstream.error !== undefined || (j.downstream.result !== undefined && hasConfigError(j.downstream.result))));
+}
+
 export interface FlatJob { path: string; job: JobResult; /** Its pipeline was created (all ancestors too). */ created: boolean; depth: number }
 
 /** Jobs of the pipeline and its children; child jobs are addressed `trigger › job`. */

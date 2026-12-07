@@ -27,4 +27,4 @@ export { pipelineGraph, relatives, type GraphEdge, type PipelineGraph } from './
 export { diffPipelines, type JobDiff, type JobField, type JobState, type PipelineDiff } from './diff.js';
 export { resolveConfig, MAIN_FILE, type ResolveOptions, type ResolvedYaml } from './include/resolve.js';
 export { validateInputs, interpolateFile, type InputSpec } from './include/interpolate.js';
-export { evaluateTree, childScenario, flattenJobs, findJob, allIncludes, PATH_SEP, type FlatJob, type TreeOptions } from './downstream.js';
+export { evaluateTree, hasConfigError, childScenario, flattenJobs, findJob, allIncludes, PATH_SEP, type FlatJob, type TreeOptions } from './downstream.js';

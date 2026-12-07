@@ -84,8 +84,13 @@ export interface WorkflowResult {
   variables: Record<string, string>;
 }
 
+export type NotCreatedKind = 'workflow' | 'no-jobs' | 'error';
+
 export interface PipelineResult {
   created: boolean;
+  /** Why the pipeline is not created (set iff `created` is false): the workflow refused it, no job is left, or GitLab would reject the configuration. */
+  notCreatedKind?: NotCreatedKind;
+  notCreatedReason?: string;
   /** Config-level errors (YAML/lint) — the pipeline can't be created for any scenario. */
   invalidConfig: boolean;
   /** include: entries; unresolved ones are reported in standalone mode. */
@@ -343,18 +348,24 @@ export function evaluatePipeline(cfg: NormalizedConfig, sc: Scenario): PipelineR
   });
 
   let created = workflow.created && errors.length === 0;
+  let notCreated: { kind: NotCreatedKind; reason: string } | undefined;
+  if (cfg.errors.length > 0) notCreated = { kind: 'error', reason: 'invalid configuration' };
+  else if (!workflow.created) notCreated = { kind: 'workflow', reason: workflow.reason };
+  else if (errors.length > 0) notCreated = { kind: 'error', reason: jobs.some((j) => j.missingNeeds?.length) ? 'needs error' : 'configuration error' };
   if (created) {
     const live = jobs.filter((j) => j.included);
     if (live.length === 0) {
       created = false;
       errors.push(RULES_FAILURE);
+      notCreated = { kind: 'no-jobs', reason: 'no jobs left (rules excluded all jobs)' };
     } else if (live.every((j) => j.stage === '.pre' || j.stage === '.post')) {
       created = false;
       errors.push(`${RULES_FAILURE} (only .pre/.post jobs left)`);
+      notCreated = { kind: 'no-jobs', reason: 'only .pre/.post jobs left' };
     }
   }
   return {
-    created, invalidConfig: cfg.errors.length > 0, includes: cfg.includes,
+    created, notCreatedKind: notCreated?.kind, notCreatedReason: notCreated?.reason, invalidConfig: cfg.errors.length > 0, includes: cfg.includes,
     stages: cfg.stages, workflow, jobs, errors, warnings,
   };
 }
