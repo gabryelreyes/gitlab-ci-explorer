@@ -164,3 +164,44 @@ describe('protected helpers', () => {
     expect(redact({ s3cr3t: 'x/s3cr3t/abc', variables: { S: 'abc' } }, short)).toEqual({ s3cr3t: `x/${REDACTED}/abc`, variables: { S: REDACTED } });
   });
 });
+
+describe('protected values inside identifiers', () => {
+  const file = () => tempFile(`stages: [unit_tests, deploy]
+unit_tests:
+  stage: unit_tests
+  variables: {TARGET_URL: "https://x/$TARGET/$DEPLOY_ENV"}
+  script: [echo unit]
+deploy_main:
+  stage: deploy
+  needs: [unit_tests]
+  rules: [{if: $CI_COMMIT_BRANCH == "main"}]
+  script: [echo deploy]
+`);
+  const secrets = ['--set-protected', 'DEPLOY_ENV=test', '--set-protected', 'TARGET=main'];
+
+  it('job and stage names stay intact in text and JSON', () => {
+    const f = file();
+    const text = runCli([f, '--branch', 'main', ...secrets]).out;
+    expect(text).toMatch(/^unit_tests\s+unit_tests\s+on_success/m);
+    expect(text).toMatch(/^deploy\s+deploy_main\s+on_success\s+needs unit_tests/m);
+    const j = JSON.parse(runCli([f, '--branch', 'main', ...secrets, '--json']).out);
+    expect(j.result.jobs.map((x: { name: string; stage: string }) => [x.name, x.stage])).toEqual([['unit_tests', 'unit_tests'], ['deploy_main', 'deploy']]);
+    expect(j.result.jobs[1].needs[0].job).toBe('unit_tests');
+    expect(j.result.jobs[0].variables.TARGET_URL).toBe(`https://x/${REDACTED}/${REDACTED}`);
+    expect(j.scenario.userVariables).toEqual({ DEPLOY_ENV: REDACTED, TARGET: REDACTED });
+  });
+
+  it('matrix: text renders, JSON column ids are the cell keys, values stay hidden', () => {
+    const f = file();
+    const text = runCli([f, '--matrix', ...secrets]);
+    expect(text.code).toBe(0);
+    expect(text.out.split('\n')[0]).toMatch(/^JOB\s+push:main\s+push:feature/);
+    expect(text.out).toMatch(/^unit_tests\s+●\s+●\s+✗(\s+●){3}$/m);
+    const m = JSON.parse(runCli([f, '--matrix', '--json', ...secrets]).out);
+    const ids = m.columns.map((c: { id: string }) => c.id);
+    expect(ids[0]).toBe('push:main');
+    for (const job of m.jobs) expect(Object.keys(job.cells)).toEqual(ids);
+    expect(m.jobs.map((x: { name: string }) => x.name)).toEqual(['unit_tests', 'deploy_main']);
+    expect(m.columns[0].scenario.userVariables).toEqual({ DEPLOY_ENV: REDACTED, TARGET: REDACTED });
+  });
+});

@@ -47,6 +47,12 @@ const VARIABLE_MAPS = new Set(['userVariables', 'variables', 'yamlVariables']);
 /** Shorter protected values are redacted by key only (replacing e.g. "true" everywhere would mangle the output). */
 const MIN_SEARCHED_LENGTH = 4;
 
+/** Identifier fields (and lists of identifiers): GitLab does not expand variables there, so a protected value inside one
+ *  is a coincidence (`main`, `test`); replacing it would break the references between them (cell keys, needs, stages).
+ *  `workflow.name` is expanded by GitLab and stays redacted. */
+const IDENTIFIERS = new Set(['id', 'name', 'stage', 'job', 'status', 'when', 'kind', 'notCreatedKind', 'ref']);
+const IDENTIFIER_LISTS = new Set(['stages', 'dependencies', 'missingNeeds']);
+
 const protectedValues = (sc: Scenario): string[] =>
   (sc.protectedVariables ?? []).map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v);
 
@@ -65,22 +71,23 @@ export function redactText(text: string, sc: Scenario): string {
 }
 
 /** Deep copy of `value` with the values of the scenario's protected variables replaced by REDACTED: by name in variable
- *  maps, quoted in `expanded` expressions, and inside every string (values of at least MIN_SEARCHED_LENGTH characters;
- *  keys are kept). */
+ *  maps, quoted in `expanded` expressions, and inside every string (values of at least MIN_SEARCHED_LENGTH characters)
+ *  except identifier fields (IDENTIFIERS, IDENTIFIER_LISTS; keys are kept too). */
 export function redact<T>(value: T, sc: Scenario): T {
   const names = sc.protectedVariables ?? [];
   const values = protectedValues(sc);
   const inText = replacer(searched(sc));
   const inExpanded = replacer([...values.map((v) => JSON.stringify(v)), ...searched(sc)]);
-  const walk = (x: unknown, key?: string): unknown => {
-    if (Array.isArray(x)) return x.map((e) => walk(e));
+  const walk = (x: unknown, key?: string, parent?: string): unknown => {
+    if (Array.isArray(x)) return key !== undefined && IDENTIFIER_LISTS.has(key) ? [...x] : x.map((e) => walk(e));
     if (isPlainObject(x)) {
       const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(x)) out[k] = walk(v, k);
+      for (const [k, v] of Object.entries(x)) out[k] = walk(v, k, key);
       if (key !== undefined && VARIABLE_MAPS.has(key)) for (const n of names) if (n in out) out[n] = REDACTED;
       return out;
     }
     if (typeof x !== 'string') return x;
+    if (key !== undefined && IDENTIFIERS.has(key) && !(key === 'name' && parent === 'workflow')) return x;
     return key === 'expanded' ? inExpanded(x) : inText(x);
   };
   return walk(value) as T;
