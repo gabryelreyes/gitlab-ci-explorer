@@ -163,6 +163,22 @@ describe('protected helpers', () => {
     const short: Scenario = { ...sc, userVariables: { ...sc.userVariables, S: 'abc' }, protectedVariables: ['GP_TOKEN', 'S'] };
     expect(redact({ s3cr3t: 'x/s3cr3t/abc', variables: { S: 'abc' } }, short)).toEqual({ s3cr3t: `x/${REDACTED}/abc`, variables: { S: REDACTED } });
   });
+
+  it('redact: identifier fields are kept, except workflow.name and same-named entries of variable maps', () => {
+    const sc: Scenario = { ...makeScenario('push'), userVariables: { T: 'main' }, protectedVariables: ['T'] };
+    const value = {
+      columns: [{ id: 'push:main', scenario: { ref: 'main', variables: { CI_COMMIT_BRANCH: 'main' } } }],
+      jobs: [{ name: 'deploy_main', stage: 'main', needs: [{ job: 'main' }], dependencies: ['main'], reason: 'on main',
+        variables: { id: 'main', name: 'x/main' }, yamlVariables: { job: 'main' }, parallel: { matrix: { kind: 'main' } } }],
+      stages: ['main'], workflow: { name: 'run main' },
+    };
+    expect(redact(value, sc)).toEqual({
+      columns: [{ id: 'push:main', scenario: { ref: 'main', variables: { CI_COMMIT_BRANCH: REDACTED } } }],
+      jobs: [{ name: 'deploy_main', stage: 'main', needs: [{ job: 'main' }], dependencies: ['main'], reason: `on ${REDACTED}`,
+        variables: { id: REDACTED, name: `x/${REDACTED}` }, yamlVariables: { job: REDACTED }, parallel: { matrix: { kind: REDACTED } } }],
+      stages: ['main'], workflow: { name: `run ${REDACTED}` },
+    });
+  });
 });
 
 describe('protected values inside identifiers', () => {

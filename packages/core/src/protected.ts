@@ -49,9 +49,12 @@ const MIN_SEARCHED_LENGTH = 4;
 
 /** Identifier fields (and lists of identifiers): GitLab does not expand variables there, so a protected value inside one
  *  is a coincidence (`main`, `test`); replacing it would break the references between them (cell keys, needs, stages).
- *  `workflow.name` is expanded by GitLab and stays redacted. */
+ *  `workflow.name` is expanded by GitLab and stays redacted, and so do entries of maps keyed by variable name. */
 const IDENTIFIERS = new Set(['id', 'name', 'stage', 'job', 'status', 'when', 'kind', 'notCreatedKind', 'ref']);
 const IDENTIFIER_LISTS = new Set(['stages', 'dependencies', 'missingNeeds']);
+const NAMED_VALUES = new Set([...VARIABLE_MAPS, 'matrix', 'inputs']);
+const isIdentifier = (key: string | undefined, parent: string | undefined) => key !== undefined && IDENTIFIERS.has(key) &&
+  !(parent !== undefined && NAMED_VALUES.has(parent)) && !(key === 'name' && parent === 'workflow');
 
 const protectedValues = (sc: Scenario): string[] =>
   (sc.protectedVariables ?? []).map((n) => sc.userVariables?.[n]).filter((v): v is string => !!v);
@@ -87,7 +90,7 @@ export function redact<T>(value: T, sc: Scenario): T {
       return out;
     }
     if (typeof x !== 'string') return x;
-    if (key !== undefined && IDENTIFIERS.has(key) && !(key === 'name' && parent === 'workflow')) return x;
+    if (isIdentifier(key, parent)) return x;
     return key === 'expanded' ? inExpanded(x) : inText(x);
   };
   return walk(value) as T;
