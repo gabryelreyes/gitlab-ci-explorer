@@ -8,6 +8,8 @@ import { deepMerge, isPlainObject } from '../util/merge.js';
 import { loadCiYaml, type LoadedYaml } from '../yaml/load.js';
 import { interpolateFile } from './interpolate.js';
 
+/** Stand-in for `$[[ component.sha ]]`: the real commit SHA needs GitLab access. */
+export const COMPONENT_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
 export const MAIN_FILE = '.gitlab-ci.yml';
 const MAX_INCLUDES = 150;
 const SUBKEYS = ['local', 'project', 'remote', 'template', 'artifact', 'component'] as const;
@@ -205,7 +207,7 @@ export function resolveConfig(main: LoadedYaml, opts: ResolveOptions = {}): Reso
         let component: Record<string, string> | undefined;
         if (type === 'component') {
           const [path, version] = ref.file.split('@') as [string, string];
-          component = { name: path.split('/').pop()!, version, reference: version };
+          component = { name: path.split('/').pop()!, version, reference: version, sha: COMPONENT_SHA };
         }
         const body = interp(doc, inputs, ref.file, component);
         const nested: Ctx =

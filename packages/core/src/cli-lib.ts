@@ -12,6 +12,7 @@ import { normalizeConfig } from './normalize/index.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
 import { VERSION } from './version.js';
+import { expandString } from './vars/expand.js';
 
 const USAGE = `usage: gce <.gitlab-ci.yml> [options]
   -p, --preset <kind>     ${PRESET_KINDS.join('|')} (alias: mr)   [push]
@@ -27,6 +28,7 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
       --override ID=bool  force a clause, e.g. unit-tests#2.changes=false
   -i, --input KEY=VALUE   pipeline input for spec:inputs (repeatable)
       --include-dir DIR   provide local include files (DIR = repository root)
+      --server FQDN       GitLab server for CI_SERVER_* variables (default gitlab.example.com)
       --include KEY=PATH  provide one include file, e.g. project:grp/tpl:ci.yml=./ci.yml
                           (KEY: local:<path>, project:<group/proj>:<file>, remote:<url>,
                            template:<name>, component:<address>, artifact:<job>:<path>)
@@ -57,7 +59,7 @@ export function runCli(argv: string[]): CliResult {
         'mr-labels': { type: 'string' }, 'open-mr': { type: 'boolean' }, protected: { type: 'boolean' },
         'new-branch': { type: 'boolean' }, set: { type: 'string', short: 's', multiple: true },
         changed: { type: 'string' }, files: { type: 'string' }, override: { type: 'string', multiple: true },
-        input: { type: 'string', short: 'i', multiple: true }, 'include-dir': { type: 'string' }, include: { type: 'string', multiple: true },
+        input: { type: 'string', short: 'i', multiple: true }, 'include-dir': { type: 'string' }, include: { type: 'string', multiple: true }, server: { type: 'string' },
         trace: { type: 'boolean' }, gates: { type: 'boolean' }, matrix: { type: 'boolean' }, json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' },
       },
@@ -77,7 +79,7 @@ export function runCli(argv: string[]): CliResult {
   if (!PRESET_KINDS.includes(kind)) return { code: 2, out: `unknown preset ${o.preset}\n${USAGE}` };
   const opts: PresetOptions = {
     branch: o.branch, tag: o.tag, defaultBranch: o['default-branch'], mrSource: o['mr-source'], mrTarget: o['mr-target'],
-    mrLabels: list(o['mr-labels']), openMr: o['open-mr'], protected: o.protected, newBranch: o['new-branch'],
+    mrLabels: list(o['mr-labels']), openMr: o['open-mr'], protected: o.protected, newBranch: o['new-branch'], server: o.server,
   };
   let scenario: Scenario;
   let files: Record<string, string> = {};
@@ -91,7 +93,8 @@ export function runCli(argv: string[]): CliResult {
       inputs: kv(o.input, '--input'),
     };
     files = { ...(o['include-dir'] ? readIncludeDir(o['include-dir']) : {}) };
-    for (const [k, path] of Object.entries(kv(o.include, '--include'))) files[k] = readFileSync(path, 'utf8');
+    const vars = { ...scenario.variables, ...scenario.userVariables };
+    for (const [k, path] of Object.entries(kv(o.include, '--include'))) files[expandString(k, vars)] = readFileSync(path, 'utf8');
   } catch (e) {
     return { code: 2, out: (e as Error).message };
   }

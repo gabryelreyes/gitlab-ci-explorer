@@ -94,6 +94,7 @@ export function ScenarioPanel({ ui, setUi, gates, scenario, inputSpecs }: Props)
           <label>Branch<input value={o.branch ?? ''} onChange={(e) => setOpt('branch', e.target.value)} /></label>
         )}
         <label>Default branch<input value={o.defaultBranch ?? ''} onChange={(e) => setOpt('defaultBranch', e.target.value)} /></label>
+        <label>GitLab server<input value={o.server ?? ''} placeholder="gitlab.example.com" onChange={(e) => setOpt('server', e.target.value || undefined)} /></label>
       </div>
       <div className="row">
         {ui.kind === 'push' && (

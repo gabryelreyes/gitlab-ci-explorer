@@ -19,7 +19,7 @@ const isStr = (v: unknown): v is string => typeof v === 'string';
 const optional = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
 const isStrMap = (v: unknown) => isObj(v) && Object.values(v).every(isStr);
 
-const OPT_STRINGS = ['branch', 'tag', 'defaultBranch', 'mrSource', 'mrTarget', 'mrIid', 'mrTitle', 'projectPath', 'commitMessage'];
+const OPT_STRINGS = ['branch', 'tag', 'defaultBranch', 'mrSource', 'mrTarget', 'mrIid', 'mrTitle', 'projectPath', 'commitMessage', 'server'];
 const OPT_BOOLS = ['openMr', 'protected', 'newBranch'];
 
 function isUiScenario(u: unknown): u is UiScenario {

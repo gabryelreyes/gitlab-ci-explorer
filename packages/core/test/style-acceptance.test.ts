@@ -1,7 +1,9 @@
 // Look-alike of a style-guide pipeline (fixtures/style/pipeline.yml): pins today's behaviour.
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { analyze, makeScenario, type Scenario } from '../src/index.js';
+import { runCli } from '../src/cli-lib.js';
 
 const STYLE = readFileSync(new URL('./fixtures/style/pipeline.yml', import.meta.url), 'utf8');
 
@@ -83,5 +85,37 @@ describe('style acceptance', () => {
   it('optional need on an excluded job is no error', () => {
     const r = run(STYLE, makeScenario('push', { branch: 'main' }));
     expect(r.errors.filter((e) => /needs/.test(e))).toEqual([]);
+  });
+});
+
+describe('component includes with the server variables', () => {
+  const main = fileURLToPath(new URL('./fixtures/style/component-main.yml', import.meta.url));
+  const lint = fileURLToPath(new URL('./fixtures/style/component-lint.yml', import.meta.url));
+
+  it('component with $CI_SERVER_FQDN resolves from a provided file', () => {
+    const r = runCli([main, '--include', `component:gitlab.example.com/tools/ci-components/lint@1.0.0=${lint}`]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/lint-lint\s+on_success/);
+    expect(r.out).toContain('placeholder SHA');
+  });
+
+  it('--include key may be written as in the file', () => {
+    const r = runCli([main, '--server', 'git.acme.test', '--include', `component:$CI_SERVER_FQDN/tools/ci-components/lint@1.0.0=${lint}`]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/lint-lint/);
+  });
+
+  it('--server sets the server variables', () => {
+    const v = makeScenario('push', { server: 'git.acme.test:8443' }).variables;
+    expect(v.CI_SERVER_HOST).toBe('git.acme.test');
+    expect(v.CI_SERVER_PORT).toBe('8443');
+    expect(v.CI_API_V4_URL).toBe('https://git.acme.test:8443/api/v4');
+    expect(makeScenario('push').variables.CI_SERVER_PORT).toBe('443');
+  });
+
+  it('component without provided file: warning, exit 0', () => {
+    const r = runCli([main]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/not resolved/);
   });
 });

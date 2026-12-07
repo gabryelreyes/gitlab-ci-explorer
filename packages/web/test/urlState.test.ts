@@ -14,6 +14,11 @@ describe('URL state', () => {
     expect(await decodeState(await encodeState(state))).toEqual(state);
   });
 
+  it('round-trips the GitLab server option', async () => {
+    const withServer = { ...state, ui: { ...state.ui, opts: { ...state.ui.opts, server: 'git.acme.test:8443' } } };
+    expect(await decodeState(await encodeState(withServer))).toEqual(withServer);
+  });
+
   it('produces URL-safe text', async () => {
     expect(await encodeState(state)).toMatch(/^[A-Za-z0-9_-]+$/);
   });
