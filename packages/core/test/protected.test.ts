@@ -1,0 +1,127 @@
+// Protected variables: withheld on unprotected refs, values never printed.
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  analyze, buildConfig, evaluateTree, jobUsesVariable, makeScenario, redact, REDACTED, withheldVariables,
+  type PipelineResult, type PresetOptions, type PresetKind, type Scenario,
+} from '../src/index.js';
+import { runCli } from '../src/cli-lib.js';
+
+const STYLE = readFileSync(new URL('./fixtures/style/pipeline.yml', import.meta.url), 'utf8');
+const DEPLOY = `
+deploy:
+  stage: deploy
+  rules: *rules_always
+  script: ['curl -H "TOKEN: $GP_TOKEN" x']
+`;
+const WITH_DEPLOY = STYLE + DEPLOY;
+
+const PIPELINE_WARNING = 'Protected variable GP_TOKEN is not passed: branch feature/x is not protected.';
+const JOB_WARNING = 'deploy: uses protected variable GP_TOKEN, which is empty in this pipeline (found by text search).';
+
+const withToken = (kind: PresetKind, o: PresetOptions): Scenario =>
+  ({ ...makeScenario(kind, o), userVariables: { GP_TOKEN: 's3cr3t' }, protectedVariables: ['GP_TOKEN'] });
+const job = (r: PipelineResult, name: string) => r.jobs.find((j) => j.name === name)!;
+
+function tempFile(text: string): string {
+  const path = join(mkdtempSync(join(tmpdir(), 'gce-protected-')), 'pipeline.yml');
+  writeFileSync(path, text);
+  return path;
+}
+
+describe('protected variables', () => {
+  it('withheld on an unprotected branch, warned per pipeline and per job', () => {
+    const r = runCli([tempFile(WITH_DEPLOY), '--branch', 'feature/x', '--set-protected', 'GP_TOKEN=s3cr3t']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(PIPELINE_WARNING);
+    expect(r.out).toContain(JOB_WARNING);
+    const a = analyze(WITH_DEPLOY, withToken('push', { branch: 'feature/x' }));
+    expect(a.warnings).toContain(PIPELINE_WARNING);
+    expect(a.warnings).toContain(JOB_WARNING);
+    expect(job(a, 'deploy').variables.GP_TOKEN).toBeUndefined();
+  });
+
+  it('passed on a protected branch', () => {
+    const r = analyze(WITH_DEPLOY, withToken('push', { branch: 'main' }));
+    expect(r.warnings.filter((w) => /protected variable/i.test(w))).toEqual([]);
+    expect(job(r, 'deploy').variables.GP_TOKEN).toBe('s3cr3t');
+    const cli = runCli([tempFile(WITH_DEPLOY), '--branch', 'main', '--set-protected', 'GP_TOKEN=s3cr3t']);
+    expect(cli.out).not.toMatch(/protected variable/i);
+  });
+
+  it('no job warning for an excluded job; tag description', () => {
+    const text = STYLE + DEPLOY.replace('*rules_always', '*rules_release');
+    const r = analyze(text, withToken('tag', { tag: 'foo' }));
+    expect(r.warnings).toContain('Protected variable GP_TOKEN is not passed: tag foo is not protected.');
+    expect(r.warnings.filter((w) => w.startsWith('deploy:'))).toEqual([]);
+  });
+
+  it('rules see a withheld variable as unset', () => {
+    const text = `${STYLE}\ngated:\n  stage: deploy\n  rules: [{if: $GP_TOKEN}]\n  script: [echo gated]\n`;
+    expect(job(analyze(text, withToken('push', { branch: 'feature/x' })), 'gated').included).toBe(false);
+    expect(job(analyze(text, withToken('push', { branch: 'main' })), 'gated').included).toBe(true);
+  });
+
+  it('YAML default applies when withheld', () => {
+    const text = `${STYLE}\ngated:\n  stage: deploy\n  variables: {GP_TOKEN: "dflt"}\n  rules: [{if: $GP_TOKEN == "dflt"}]\n  script: [echo gated]\n`;
+    expect(job(analyze(text, withToken('push', { branch: 'feature/x' })), 'gated').included).toBe(true);
+    expect(job(analyze(text, withToken('push', { branch: 'main' })), 'gated').included).toBe(false);
+  });
+
+  it('MR pipeline: only with setting and both branches protected', () => {
+    const mr = (o: PresetOptions) => withToken('merge_request_event', { mrSource: 'release/1', protected: true, ...o });
+    const without = mr({ mrTarget: 'main' });
+    expect(withheldVariables(without)).toEqual(['GP_TOKEN']);
+    expect(analyze(WITH_DEPLOY, without).warnings).toContain('Protected variable GP_TOKEN is not passed: merge request pipeline ' +
+      '(needs both branches protected and the project setting, --mr-protected-access) is not protected.');
+    expect(withheldVariables(mr({ mrTarget: 'main', mrProtectedAccess: true }))).toEqual([]);
+    expect(job(analyze(WITH_DEPLOY, mr({ mrTarget: 'main', mrProtectedAccess: true })), 'deploy').variables.GP_TOKEN).toBe('s3cr3t');
+    expect(withheldVariables(mr({ mrTarget: 'develop', mrProtectedAccess: true }))).toEqual(['GP_TOKEN']);
+    expect(withheldVariables(mr({ mrTarget: 'main', mrProtectedAccess: true, protected: false }))).toEqual(['GP_TOKEN']);
+  });
+
+  it('child pipeline inherits protection', () => {
+    const main = 'trig: {trigger: {include: child.yml, forward: {pipeline_variables: true}}}';
+    const files = { 'local:child.yml': 'gated: {script: [\'echo $GP_TOKEN\'], rules: [{if: $GP_TOKEN}]}\nalways: {script: [\'curl $GP_TOKEN\']}' };
+    const tree = (sc: Scenario) => evaluateTree(buildConfig(main, { files, scenario: sc }), sc, { files });
+    const feature = job(tree(withToken('push', { branch: 'feature/x' })), 'trig').downstream!;
+    expect(feature.scenario!.protectedVariables).toEqual(['GP_TOKEN']);
+    expect(job(feature.result!, 'gated').included).toBe(false);
+    expect(feature.result!.warnings).toContain('always: uses protected variable GP_TOKEN, which is empty in this pipeline (found by text search).');
+    const mainBranch = job(tree(withToken('push', { branch: 'main' })), 'trig').downstream!;
+    expect(job(mainBranch.result!, 'gated').included).toBe(true);
+  });
+
+  it('value never printed', () => {
+    const file = tempFile(`${WITH_DEPLOY}\ngated:\n  stage: deploy\n  rules: [{if: $GP_TOKEN}]\n  script: [echo gated]\n`);
+    const base = [file, '--branch', 'main', '--set-protected', 'GP_TOKEN=s3cr3t'];
+    for (const extra of [['--trace'], ['--json'], ['--matrix', '--json']]) {
+      const r = runCli([...base, ...extra]);
+      expect(r.out, extra.join(' ')).not.toContain('s3cr3t');
+      expect(r.out, extra.join(' ')).toContain(REDACTED);
+    }
+  });
+});
+
+describe('protected helpers', () => {
+  it('jobUsesVariable: $NAME and ${NAME} in scripts, variables and rules; not a longer name', () => {
+    expect(jobUsesVariable({ before_script: ['echo ${GP_TOKEN}'] }, [], 'GP_TOKEN')).toBe(true);
+    expect(jobUsesVariable({ variables: { URL: 'x$GP_TOKEN' } }, [], 'GP_TOKEN')).toBe(true);
+    expect(jobUsesVariable({ script: ['echo $GP_TOKEN_X'] }, [], 'GP_TOKEN')).toBe(false);
+    expect(jobUsesVariable({ image: '$GP_TOKEN' }, [], 'GP_TOKEN')).toBe(false);
+    expect(jobUsesVariable({}, [{ index: 0, evaluated: true, matched: false, text: 'if: $GP_TOKEN', clauses: [] }], 'GP_TOKEN')).toBe(true);
+  });
+
+  it('redact: names in variable maps, quoted values in expanded strings, deep copy', () => {
+    const sc: Scenario = { ...makeScenario('push'), userVariables: { GP_TOKEN: 's3cr3t', OTHER: 'o' }, protectedVariables: ['GP_TOKEN'] };
+    const value = { scenario: sc, jobs: [{ variables: { GP_TOKEN: 's3cr3t' }, yamlVariables: { GP_TOKEN: 's3cr3t' }, clause: { expanded: '"s3cr3t" == "s3cr3t"' } }] };
+    const r = redact(value, sc);
+    expect(r.scenario.userVariables).toEqual({ GP_TOKEN: REDACTED, OTHER: 'o' });
+    expect(r.jobs[0]!.variables.GP_TOKEN).toBe(REDACTED);
+    expect(r.jobs[0]!.yamlVariables.GP_TOKEN).toBe(REDACTED);
+    expect(r.jobs[0]!.clause.expanded).toBe(`${REDACTED} == ${REDACTED}`);
+    expect(sc.userVariables!.GP_TOKEN).toBe('s3cr3t');
+  });
+});

@@ -22,6 +22,10 @@ export interface Scenario {
   variables: Record<string, string>;
   /** Project/group/pipeline variables: override anything defined in YAML. */
   userVariables?: Record<string, string>;
+  /** Names of protected user variables (values stay in userVariables): withheld unless the ref is protected. */
+  protectedVariables?: string[];
+  /** Project setting "Allow merge request pipelines to access protected variables and runners". */
+  mrProtectedAccess?: boolean;
   /** undefined => every `changes:` clause is assumed true. */
   changedFiles?: string[];
   /** undefined => every `exists:` clause is assumed true. */
@@ -52,6 +56,8 @@ export interface PresetOptions {
   commitMessage?: string;
   /** GitLab server FQDN, may carry `:port`. Default: gitlab.example.com. */
   server?: string;
+  /** MR pipelines get protected variables (project setting; source and target branch must be protected too). */
+  mrProtectedAccess?: boolean;
 }
 
 export function refSlug(ref: string): string {
@@ -128,5 +134,5 @@ export function makeScenario(kind: PresetKind, o: PresetOptions = {}): Scenario 
     });
     if (o.mrLabels?.length) v.CI_MERGE_REQUEST_LABELS = o.mrLabels.join(',');
   }
-  return { kind, source, refType, ref, variables: v };
+  return { kind, source, refType, ref, variables: v, ...(o.mrProtectedAccess ? { mrProtectedAccess: true } : {}) };
 }

@@ -24,6 +24,8 @@ export function childScenario(parent: Scenario, job: JobResult): Scenario {
     source: 'parent_pipeline',
     variables: { ...parent.variables, CI_PIPELINE_SOURCE: 'parent_pipeline' },
     // Project/group variables still apply; forwarded variables become the child's pipeline variables.
+    // Protected ones stay listed (protectedVariables, protection variables inherited): the child withholds and
+    // reports them itself, as its jobs see them (passedUserVariables in evaluatePipeline / resolveConfig).
     userVariables: { ...user, ...yaml, ...(fwd.pipeline_variables ? user : {}) },
     inputs: undefined,
     diffSource: parent.diffSource ?? parent.source,

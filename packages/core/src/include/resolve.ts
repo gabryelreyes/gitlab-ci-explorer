@@ -3,6 +3,7 @@
 // deep-merged in order, then the including file on top; nested includes are merged into their file first.
 import { evaluateRules, scopeOf } from '../evaluate/index.js';
 import type { IncludeRef, IncludeType, PathsClause, Rule, When } from '../model.js';
+import { passedUserVariables } from '../protected.js';
 import type { Scenario } from '../scenario/presets.js';
 import { deepMerge, isPlainObject } from '../util/merge.js';
 import { loadCiYaml, type LoadedYaml } from '../yaml/load.js';
@@ -82,7 +83,7 @@ function parseIncludeRules(v: unknown, errors: string[]): Rule[] | undefined {
 export function resolveConfig(main: LoadedYaml, opts: ResolveOptions = {}): ResolvedYaml {
   const files = opts.files ?? {};
   const sc = opts.scenario;
-  const configVars = sc ? { ...sc.variables, ...sc.userVariables } : undefined;
+  const configVars = sc ? { ...sc.variables, ...passedUserVariables(sc) } : undefined;
   const errors = [...main.errors];
   const warnings = [...main.warnings];
   const includes: IncludeRef[] = [];

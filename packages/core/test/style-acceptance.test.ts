@@ -1,5 +1,7 @@
 // Look-alike of a style-guide pipeline (fixtures/style/pipeline.yml): pins today's behaviour.
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { analyze, makeScenario, type Scenario } from '../src/index.js';
@@ -85,6 +87,20 @@ describe('style acceptance', () => {
   it('optional need on an excluded job is no error', () => {
     const r = run(STYLE, makeScenario('push', { branch: 'main' }));
     expect(r.errors.filter((e) => /needs/.test(e))).toEqual([]);
+  });
+
+  it('protected variable on push:feature: not passed, jobs named', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'gce-style-')), 'pipeline.yml');
+    writeFileSync(file, `${STYLE}\ndeploy:\n  stage: deploy\n  rules: *rules_always\n  script: ['curl -H "TOKEN: $GP_TOKEN" x']\n`);
+    const r = runCli([file, '--branch', 'feature/x', '--set-protected', 'GP_TOKEN=s3cr3t']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('Protected variable GP_TOKEN is not passed: branch feature/x is not protected.');
+    expect(r.out).toContain('deploy: uses protected variable GP_TOKEN, which is empty in this pipeline (found by text search).');
+    expect(r.out).not.toMatch(/lint: uses protected/);
+    const m = JSON.parse(runCli([file, '--matrix', '--json', '--set-protected', 'GP_TOKEN=s3cr3t']).out);
+    const warned = (id: string) => m.columns.find((c: { id: string }) => c.id === id).warnings.some((w: string) => w.startsWith('deploy: uses protected'));
+    expect(warned('push:feature')).toBe(true);
+    expect(warned('push:main')).toBe(false);
   });
 });
 

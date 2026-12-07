@@ -9,6 +9,7 @@ import { extractGates } from './gates.js';
 import { resolveConfig } from './include/resolve.js';
 import type { NormalizedConfig, When } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
+import { passedUserVariables, redact } from './protected.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
 import { VERSION } from './version.js';
@@ -22,7 +23,9 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
       --mr-source/--mr-target <branch>, --mr-labels a,b
       --open-mr           branch has an open MR (CI_OPEN_MERGE_REQUESTS)
       --protected / --new-branch
+      --mr-protected-access  MR pipelines may get protected variables (project setting)
   -s, --set KEY=VALUE     project/pipeline variable (repeatable)
+      --set-protected KEY=VALUE  protected variable: withheld on unprotected refs, value never printed
       --changed a,b       changed files for changes: (default: assume changed)
       --files a,b         repo files for exists: (default: assume exist)
       --override ID=bool  force a clause, e.g. unit-tests#2.changes=false
@@ -58,6 +61,7 @@ export function runCli(argv: string[]): CliResult {
         'default-branch': { type: 'string' }, 'mr-source': { type: 'string' }, 'mr-target': { type: 'string' },
         'mr-labels': { type: 'string' }, 'open-mr': { type: 'boolean' }, protected: { type: 'boolean' },
         'new-branch': { type: 'boolean' }, set: { type: 'string', short: 's', multiple: true },
+        'set-protected': { type: 'string', multiple: true }, 'mr-protected-access': { type: 'boolean' },
         changed: { type: 'string' }, files: { type: 'string' }, override: { type: 'string', multiple: true },
         input: { type: 'string', short: 'i', multiple: true }, 'include-dir': { type: 'string' }, include: { type: 'string', multiple: true },
         server: { type: 'string' },
@@ -81,20 +85,23 @@ export function runCli(argv: string[]): CliResult {
   const opts: PresetOptions = {
     branch: o.branch, tag: o.tag, defaultBranch: o['default-branch'], mrSource: o['mr-source'], mrTarget: o['mr-target'],
     mrLabels: list(o['mr-labels']), openMr: o['open-mr'], protected: o.protected, newBranch: o['new-branch'], server: o.server,
+    mrProtectedAccess: o['mr-protected-access'],
   };
   let scenario: Scenario;
   let files: Record<string, string> = {};
   try {
+    const secrets = kv(o['set-protected'], '--set-protected');
     scenario = {
       ...makeScenario(kind, opts),
-      userVariables: kv(o.set, '--set'),
+      userVariables: { ...kv(o.set, '--set'), ...secrets },
+      ...(Object.keys(secrets).length ? { protectedVariables: Object.keys(secrets) } : {}),
       changedFiles: list(o.changed),
       repoFiles: list(o.files),
       overrides: Object.fromEntries(Object.entries(kv(o.override, '--override')).map(([k, v]) => [k, v === 'true'])),
       inputs: kv(o.input, '--input'),
     };
     files = { ...(o['include-dir'] ? readIncludeDir(o['include-dir']) : {}) };
-    const vars = { ...scenario.variables, ...scenario.userVariables };
+    const vars = { ...scenario.variables, ...passedUserVariables(scenario) };
     for (const [k, path] of Object.entries(kv(o.include, '--include'))) files[expandString(k, vars)] = readFileSync(path, 'utf8');
   } catch (e) {
     return { code: 2, out: (e as Error).message };
@@ -106,12 +113,15 @@ export function runCli(argv: string[]): CliResult {
   if (o.gates) return { code: 0, out: o.json ? JSON.stringify(envelope('gates', { gates: extractGates(cfg) }), null, 2) : renderGates(cfg) };
   if (o.matrix) {
     const m = buildMatrix(cfgFor, opts, scenario, files);
-    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(m)), null, 2) : renderMatrix(m) };
+    const shown = redact(m, scenario);
+    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(shown)), null, 2) : renderMatrix(shown) };
   }
   const result = evaluateTree(cfg, scenario, { files });
   const code = hasConfigError(result) ? 1 : 0;
-  if (o.json) return { code, out: JSON.stringify(envelope('pipeline', { scenario, result }), null, 2) };
-  return { code, out: renderResult(result, scenario, !!o.trace) };
+  // Protected values never reach the output.
+  const shown = redact({ scenario, result }, scenario);
+  if (o.json) return { code, out: JSON.stringify(envelope('pipeline', shown), null, 2) };
+  return { code, out: renderResult(shown.result, shown.scenario, !!o.trace) };
 }
 
 // ---------------------------------------------------------------------------- rendering
@@ -247,7 +257,7 @@ export function buildMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: Prese
     ['web', makeScenario('web', { ...o, branch: def, tag: undefined })],
   ];
   const columns = cols.map(([id, s]) => {
-    const scenario = { ...s, userVariables: base.userVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
+    const scenario = { ...s, userVariables: base.userVariables, protectedVariables: base.protectedVariables, changedFiles: base.changedFiles, repoFiles: base.repoFiles, overrides: base.overrides, inputs: base.inputs };
     return { id, scenario, result: evaluateTree(cfgFor(scenario), scenario, { files }) };
   });
   const cfg = cfgFor(base);
