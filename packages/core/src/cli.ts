@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { runCli } from './cli-lib.js';
+import { cliMain } from './cli-lib.js';
 
-const { code, out } = runCli(process.argv.slice(2));
-(code === 0 ? process.stdout : process.stderr).write(`${out}\n`);
+const { code, stream, text } = cliMain(process.argv.slice(2));
+process[stream].write(`${text}\n`);
 process.exitCode = code;

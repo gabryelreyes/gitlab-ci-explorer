@@ -49,6 +49,8 @@ jobs:
           cd "$D"
           node "gce-$V.mjs" --version
           node "gce-$V.mjs" "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix
+          node "gce-$V.mjs" "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix --json > matrix.json
+          node -e 'JSON.parse(require("fs").readFileSync("matrix.json", "utf8"))'
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}

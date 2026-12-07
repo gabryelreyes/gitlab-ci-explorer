@@ -64,6 +64,8 @@ jobs:
         run: |
           node gce.mjs --version
           node gce.mjs "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix
+          node gce.mjs "$GITHUB_WORKSPACE/.gitlab-ci.yml" --matrix --json > matrix.json
+          node -e 'JSON.parse(require("fs").readFileSync("matrix.json", "utf8"))'
 
   build:
     runs-on: ubuntu-latest

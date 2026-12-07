@@ -42,6 +42,15 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
       --version           print the version`;
 
 export interface CliResult { code: number; out: string }
+export interface CliOutput { code: number; stream: 'stdout' | 'stderr'; text: string }
+
+/** One CLI run as the process reports it: results (exit 0 and 1) on stdout, usage and file errors (exit 2) and internal
+ *  errors (exit 3, an exception inside the tool) on stderr. */
+export function cliMain(argv: string[], run: (argv: string[]) => CliResult = runCli): CliOutput {
+  let r: CliResult;
+  try { r = run(argv); } catch (e) { r = { code: 3, out: `internal error: ${e instanceof Error ? e.message : String(e)}` }; }
+  return { code: r.code, stream: r.code >= 2 ? 'stderr' : 'stdout', text: r.out };
+}
 
 const list = (s?: string) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
 /** `secret`: the argument may hold a protected value and is not repeated in the error. */

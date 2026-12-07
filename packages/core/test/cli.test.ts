@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMatrix, runCli } from '../src/cli-lib.js';
+import { buildMatrix, cliMain, runCli } from '../src/cli-lib.js';
 import { normalizeConfig } from '../src/normalize/index.js';
 import { loadCiYaml } from '../src/yaml/load.js';
 import { resolveConfig } from '../src/include/resolve.js';
@@ -176,5 +177,39 @@ describe('cli --matrix honesty', () => {
     const m = buildMatrix(cfgFor, o, makeScenario('push', o), {});
     const lint = m.rows.find((r) => r.name === 'lint')!;
     expect(lint.cells['push:main']!.status).toBe('runs');
+  });
+});
+
+describe('cli process: streams and exit codes', () => {
+  const core = fileURLToPath(new URL('..', import.meta.url));
+  const tsx = join(core, '../../node_modules/.bin/tsx');
+  const dir = mkdtempSync(join(tmpdir(), 'gce-proc-'));
+  const needsErr = join(dir, 'needs.yml');
+  writeFileSync(needsErr, 'a: {script: [x], rules: [{when: never}]}\nb: {script: [x], needs: [a]}\n');
+  const run = (...args: string[]) => spawnSync(process.execPath, [tsx, 'src/cli.ts', ...args], { cwd: core, encoding: 'utf8' });
+
+  it('exit 1 is a result: JSON on stdout (--json and --matrix --json)', () => {
+    for (const extra of [['--json'], ['--matrix', '--json']]) {
+      const p = run(needsErr, ...extra);
+      expect(p.status, extra.join(' ')).toBe(1);
+      expect(JSON.parse(p.stdout).schemaVersion, extra.join(' ')).toBe(1);
+    }
+  });
+  it('exit 2: usage on stderr, nothing on stdout', () => {
+    const p = run('--bogus');
+    expect(p.status).toBe(2);
+    expect(p.stdout).toBe('');
+    expect(p.stderr).toContain('usage: gce');
+  });
+});
+
+describe('cliMain', () => {
+  it('results (exit 0 and 1) go to stdout, usage errors to stderr', () => {
+    expect(cliMain(['x'], () => ({ code: 1, out: 'refused' }))).toEqual({ code: 1, stream: 'stdout', text: 'refused' });
+    expect(cliMain(['x'], () => ({ code: 0, out: 'ok' }))).toEqual({ code: 0, stream: 'stdout', text: 'ok' });
+    expect(cliMain(['x'], () => ({ code: 2, out: 'usage' }))).toEqual({ code: 2, stream: 'stderr', text: 'usage' });
+  });
+  it('an internal exception is exit 3 on stderr, not exit 1', () => {
+    expect(cliMain(['x'], () => { throw new Error('boom'); })).toEqual({ code: 3, stream: 'stderr', text: 'internal error: boom' });
   });
 });
