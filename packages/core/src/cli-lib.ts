@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
+import { envelope } from './contract.js';
 import { allIncludes, evaluateTree, hasConfigError } from './downstream.js';
 import { type ClauseTrace, type JobResult, type PipelineResult, type RuleTrace } from './evaluate/index.js';
 import { extractGates } from './gates.js';
@@ -10,6 +11,7 @@ import type { NormalizedConfig, When } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
 import { makeScenario, PRESET_KINDS, type PresetKind, type PresetOptions, type Scenario } from './scenario/presets.js';
 import { loadCiYaml } from './yaml/load.js';
+import { VERSION } from './version.js';
 
 const USAGE = `usage: gce <.gitlab-ci.yml> [options]
   -p, --preset <kind>     ${PRESET_KINDS.join('|')} (alias: mr)   [push]
@@ -31,7 +33,8 @@ const USAGE = `usage: gce <.gitlab-ci.yml> [options]
       --trace             show rule traces
       --gates             list gate variables
       --matrix            jobs × presets overview
-      --json              machine-readable output`;
+      --json              machine-readable output (versioned, see JSON.md)
+      --version           print the version`;
 
 export interface CliResult { code: number; out: string }
 
@@ -56,7 +59,7 @@ export function runCli(argv: string[]): CliResult {
         changed: { type: 'string' }, files: { type: 'string' }, override: { type: 'string', multiple: true },
         input: { type: 'string', short: 'i', multiple: true }, 'include-dir': { type: 'string' }, include: { type: 'string', multiple: true },
         trace: { type: 'boolean' }, gates: { type: 'boolean' }, matrix: { type: 'boolean' }, json: { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
+        help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' },
       },
     });
   } catch (e) {
@@ -64,6 +67,7 @@ export function runCli(argv: string[]): CliResult {
   }
   const { values: o, positionals } = a;
   if (o.help) return { code: 0, out: USAGE };
+  if (o.version) return { code: 0, out: VERSION };
   if (positionals.length !== 1) return { code: 2, out: USAGE };
 
   let text: string;
@@ -95,11 +99,14 @@ export function runCli(argv: string[]): CliResult {
   const cfgFor = (sc: Scenario) => normalizeConfig(resolveConfig(loaded, { files, scenario: sc }));
   const cfg = cfgFor(scenario);
 
-  if (o.gates) return { code: 0, out: renderGates(cfg) };
-  if (o.matrix) { const m = buildMatrix(cfgFor, opts, scenario, files); return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: renderMatrix(m) }; }
+  if (o.gates) return { code: 0, out: o.json ? JSON.stringify(envelope('gates', { gates: extractGates(cfg) }), null, 2) : renderGates(cfg) };
+  if (o.matrix) {
+    const m = buildMatrix(cfgFor, opts, scenario, files);
+    return { code: m.columns.some((c) => hasConfigError(c.result)) ? 1 : 0, out: o.json ? JSON.stringify(envelope('matrix', matrixBody(m)), null, 2) : renderMatrix(m) };
+  }
   const result = evaluateTree(cfg, scenario, { files });
   const code = hasConfigError(result) ? 1 : 0;
-  if (o.json) return { code, out: JSON.stringify({ scenario, result }, null, 2) };
+  if (o.json) return { code, out: JSON.stringify(envelope('pipeline', { scenario, result }), null, 2) };
   return { code, out: renderResult(result, scenario, !!o.trace) };
 }
 
@@ -203,6 +210,17 @@ export type CellStatus = 'runs' | 'excluded' | 'absent';
 export interface MatrixCell { status: CellStatus; when?: When; blocking?: boolean; reason?: string }
 export interface MatrixRow { name: string; stage: string; cells: Record<string, MatrixCell> }
 export interface Matrix { columns: MatrixColumn[]; rows: MatrixRow[] }
+
+function matrixBody(m: Matrix) {
+  return {
+    columns: m.columns.map((c) => ({
+      id: c.id, scenario: c.scenario, created: c.result.created,
+      ...(c.result.created ? {} : { notCreatedReason: c.result.notCreatedReason }),
+      errors: c.result.errors, warnings: c.result.warnings,
+    })),
+    jobs: m.rows.map((r) => ({ name: r.name, stage: r.stage, cells: r.cells })),
+  };
+}
 
 export function buildMatrix(cfgFor: (sc: Scenario) => NormalizedConfig, o: PresetOptions, base: Scenario, files: Record<string, string>): Matrix {
   const def = o.defaultBranch ?? 'main';
