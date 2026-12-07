@@ -249,8 +249,8 @@ function matrixBody(m: Matrix) {
   return {
     columns: m.columns.map((c) => ({
       id: c.id, scenario: c.scenario, created: c.result.created,
-      ...(c.result.created ? {} : { notCreatedReason: c.result.notCreatedReason }),
-      errors: allErrors(c.result), warnings: c.result.warnings,
+      ...(c.result.created ? {} : { notCreatedKind: c.result.notCreatedKind, notCreatedReason: c.result.notCreatedReason }),
+      configError: hasConfigError(c.result), errors: allErrors(c.result), warnings: c.result.warnings,
     })),
     jobs: m.rows.map((r) => ({ name: r.name, stage: r.stage, cells: r.cells })),
   };
