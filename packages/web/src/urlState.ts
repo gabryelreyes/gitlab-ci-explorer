@@ -1,5 +1,5 @@
 // Shareable state in the URL hash: JSON → deflate-raw → base64url.
-import { PRESET_KINDS } from '@gce/core';
+import { PRESET_KINDS, REDACTED } from '@gce/core';
 import type { UiScenario } from './App';
 
 export interface AppState {
@@ -19,8 +19,8 @@ const isStr = (v: unknown): v is string => typeof v === 'string';
 const optional = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
 const isStrMap = (v: unknown) => isObj(v) && Object.values(v).every(isStr);
 
-const OPT_STRINGS = ['branch', 'tag', 'defaultBranch', 'mrSource', 'mrTarget', 'mrIid', 'mrTitle', 'projectPath', 'commitMessage'];
-const OPT_BOOLS = ['openMr', 'protected', 'newBranch'];
+const OPT_STRINGS = ['branch', 'tag', 'defaultBranch', 'mrSource', 'mrTarget', 'mrIid', 'mrTitle', 'projectPath', 'commitMessage', 'server'];
+const OPT_BOOLS = ['openMr', 'protected', 'newBranch', 'mrProtectedAccess'];
 
 function isUiScenario(u: unknown): u is UiScenario {
   if (!isObj(u) || !(PRESET_KINDS as readonly unknown[]).includes(u.kind)) return false;
@@ -28,6 +28,7 @@ function isUiScenario(u: unknown): u is UiScenario {
   if (!isObj(o)) return false;
   if (!OPT_STRINGS.every((k) => optional(o[k], isStr)) || !OPT_BOOLS.every((k) => optional(o[k], (x) => typeof x === 'boolean'))) return false;
   if (!optional(o.mrLabels, (x) => Array.isArray(x) && x.every(isStr))) return false;
+  if (!optional(u.protectedVars, (x) => Array.isArray(x) && x.every(isStr))) return false;
   return isStrMap(u.userVars) && isStr(u.changed) && isStr(u.files) && optional(u.inputs, isStrMap);
 }
 
@@ -49,8 +50,14 @@ const toB64url = (u: Uint8Array) => {
 };
 const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
+/** Protected values never go into a link; the placeholder keeps the variable defined. */
+const redactUi = (u: UiScenario): UiScenario => u.protectedVars?.length
+  ? { ...u, userVars: Object.fromEntries(Object.entries(u.userVars).map(([k, v]) => [k, u.protectedVars!.includes(k) ? REDACTED : v])) }
+  : u;
+
 export async function encodeState(s: AppState): Promise<string> {
-  return toB64url(await pipe(new TextEncoder().encode(JSON.stringify(s)), new CompressionStream('deflate-raw')));
+  const safe = { ...s, ui: redactUi(s.ui), ...(s.uiB ? { uiB: redactUi(s.uiB) } : {}) };
+  return toB64url(await pipe(new TextEncoder().encode(JSON.stringify(safe)), new CompressionStream('deflate-raw')));
 }
 
 export async function decodeState(hash: string): Promise<AppState | undefined> {

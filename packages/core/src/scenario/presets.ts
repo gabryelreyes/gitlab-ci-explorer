@@ -22,6 +22,10 @@ export interface Scenario {
   variables: Record<string, string>;
   /** Project/group/pipeline variables: override anything defined in YAML. */
   userVariables?: Record<string, string>;
+  /** Names of protected user variables (values stay in userVariables): withheld unless the ref is protected. */
+  protectedVariables?: string[];
+  /** Project setting "Allow merge request pipelines to access protected variables and runners". */
+  mrProtectedAccess?: boolean;
   /** undefined => every `changes:` clause is assumed true. */
   changedFiles?: string[];
   /** undefined => every `exists:` clause is assumed true. */
@@ -50,6 +54,10 @@ export interface PresetOptions {
   newBranch?: boolean;
   projectPath?: string;
   commitMessage?: string;
+  /** GitLab server FQDN, may carry `:port`. Default: gitlab.example.com. */
+  server?: string;
+  /** MR pipelines get protected variables (project setting; source and target branch must be protected too). */
+  mrProtectedAccess?: boolean;
 }
 
 export function refSlug(ref: string): string {
@@ -75,9 +83,20 @@ export function makeScenario(kind: PresetKind, o: PresetOptions = {}): Scenario 
   const isProtected = o.protected ?? (refType === 'branch' && ref === defaultBranch);
   const message = o.commitMessage ?? 'Commit message';
 
+  const fqdn = o.server || 'gitlab.example.com';
+  const [host, port] = fqdn.split(':') as [string, string | undefined];
   const v: Record<string, string> = {
     CI: 'true',
     GITLAB_CI: 'true',
+    CI_SERVER_FQDN: fqdn,
+    CI_SERVER_HOST: host,
+    CI_SERVER_PORT: port ?? '443',
+    CI_SERVER_PROTOCOL: 'https',
+    CI_SERVER_URL: `https://${fqdn}`,
+    CI_API_V4_URL: `https://${fqdn}/api/v4`,
+    CI_SERVER_SHELL_SSH_HOST: host,
+    CI_SERVER_SHELL_SSH_PORT: '22',
+    CI_SERVER_NAME: 'GitLab',
     CI_PIPELINE_SOURCE: source,
     CI_DEFAULT_BRANCH: defaultBranch,
     CI_PROJECT_PATH: projectPath,
@@ -115,5 +134,5 @@ export function makeScenario(kind: PresetKind, o: PresetOptions = {}): Scenario 
     });
     if (o.mrLabels?.length) v.CI_MERGE_REQUEST_LABELS = o.mrLabels.join(',');
   }
-  return { kind, source, refType, ref, variables: v };
+  return { kind, source, refType, ref, variables: v, ...(o.mrProtectedAccess ? { mrProtectedAccess: true } : {}) };
 }

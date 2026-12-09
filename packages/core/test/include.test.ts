@@ -192,6 +192,7 @@ describe('inputs-demo fixture', () => {
     expect(names({ target: 'esp32', run_hil: 'true' })).toEqual(['build:esp32', 'hil-tests', 'unit-tests']);
     expect(names({}, makeScenario('tag', { tag: 'v1.2.3' }))).toEqual(['build:stm32f4', 'release', 'unit-tests']);
   });
+});
 
 describe('review regressions', () => {
   it('interpolates several blocks in one string', () => {
@@ -209,5 +210,13 @@ describe('review regressions', () => {
     expect(job(build(main, files, sched(['docs/a.md'])), 'j')).toBeUndefined();
     expect(job(build(main, files, sched(['src/a.c'])), 'j')).toBeDefined();
   });
-});
+
+  it('substitutes component.sha with the placeholder SHA and warns once', () => {
+    const cfg = build('include: [{component: $CI_SERVER_FQDN/tools/ci-components/lint@1.0.0}]', {
+      'component:gitlab.example.com/tools/ci-components/lint@1.0.0': 'spec:\n  inputs: {}\n---\nlint: {script: ["echo $[[ component.sha ]]"]}',
+    });
+    expect(cfg.errors).toEqual([]);
+    expect(job(cfg, 'lint')?.raw.script).toEqual(['echo cccccccccccccccccccccccccccccccccccccccc']);
+    expect(cfg.warnings.filter((w) => /placeholder SHA/.test(w))).toHaveLength(1);
+  });
 });

@@ -211,4 +211,18 @@ lint: {script: x, needs: [{job: build, optional: true}]}
     expect(r.created).toBe(false);
     expect(r.errors.join()).toMatch(/chosen stage/);
   });
+  it('notCreatedKind: workflow, no-jobs, error; undefined when created', () => {
+    const wf = run('workflow: {rules: [{when: never}]}\nj: {script: x}', push());
+    expect([wf.notCreatedKind, wf.notCreatedReason]).toEqual(['workflow', 'workflow rule #0 → when: never']);
+    const none = run('j: {script: x, rules: [{when: never}]}', push());
+    expect([none.notCreatedKind, none.notCreatedReason]).toEqual(['no-jobs', 'no jobs left (rules excluded all jobs)']);
+    const pre = run('p: {stage: .pre, script: x}', push());
+    expect([pre.notCreatedKind, pre.notCreatedReason]).toEqual(['no-jobs', 'only .pre/.post jobs left']);
+    const bad = run('j: {stage: nope, script: x}', push());
+    expect([bad.notCreatedKind, bad.notCreatedReason]).toEqual(['error', 'invalid configuration']);
+    const needs = run('build: {script: x, rules: [{if: $CI_COMMIT_TAG}]}\ntest: {script: x, needs: [build]}', push());
+    expect([needs.notCreatedKind, needs.notCreatedReason]).toEqual(['error', 'needs error']);
+    const ok = run('j: {script: x}', push());
+    expect([ok.created, ok.notCreatedKind, ok.notCreatedReason]).toEqual([true, undefined, undefined]);
+  });
 });

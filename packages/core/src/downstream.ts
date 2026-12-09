@@ -1,7 +1,7 @@
 // Child pipelines (trigger:include): each included trigger job gets its downstream pipeline evaluated.
 // Bridge#yaml_for_downstream → `{include: <trigger:include>}`; source parent_pipeline; YAML variables
 // forwarded per trigger:forward (Variables::Downstream::Generator); max 2 nested levels.
-import { evaluatePipeline, type JobResult, type PipelineResult } from './evaluate/index.js';
+import { evaluatePipeline, hasUnprovidedIncludes, type JobResult, type PipelineResult } from './evaluate/index.js';
 import { resolveConfig } from './include/resolve.js';
 import type { IncludeRef, NormalizedConfig } from './model.js';
 import { normalizeConfig } from './normalize/index.js';
@@ -24,6 +24,8 @@ export function childScenario(parent: Scenario, job: JobResult): Scenario {
     source: 'parent_pipeline',
     variables: { ...parent.variables, CI_PIPELINE_SOURCE: 'parent_pipeline' },
     // Project/group variables still apply; forwarded variables become the child's pipeline variables.
+    // Protected ones stay listed (protectedVariables, protection variables inherited): the child withholds and
+    // reports them itself, as its jobs see them (passedUserVariables in evaluatePipeline / resolveConfig).
     userVariables: { ...user, ...yaml, ...(fwd.pipeline_variables ? user : {}) },
     inputs: undefined,
     diffSource: parent.diffSource ?? parent.source,
@@ -57,6 +59,11 @@ export function evaluateTree(cfg: NormalizedConfig, sc: Scenario, opts: TreeOpti
     j.downstream = { scenario: csc, result: evaluateTree(childConfig(j, csc, running, opts, path), csc, opts, depth + 1, path + PATH_SEP) };
   }
   return r;
+}
+
+/** GitLab would refuse the configuration (errors of a pipeline with unprovided includes don't count, they may come from the missing files): this pipeline or any child pipeline of an included trigger job has an error. */
+export function hasConfigError(r: PipelineResult): boolean {
+  return (r.notCreatedKind === 'error' && !hasUnprovidedIncludes(r.includes)) || r.jobs.some((j) => j.included && j.downstream && (j.downstream.error !== undefined || (j.downstream.result !== undefined && hasConfigError(j.downstream.result))));
 }
 
 export interface FlatJob { path: string; job: JobResult; /** Its pipeline was created (all ancestors too). */ created: boolean; depth: number }
